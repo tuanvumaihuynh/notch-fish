@@ -68,8 +68,7 @@ final class PanelController {
     private(set) var visible = true
 
     // Keyboard focus mode
-    private var previousApp: NSRunningApplication?
-    private var keyMonitor: Any?
+    private var focusHotKeys: [UInt32] = []
     private var idleTimer: Timer?
     private static let focusIdleTimeout: TimeInterval = 8
 
@@ -90,7 +89,10 @@ final class PanelController {
         skView.ignoresSiblingOrder = true
         skView.allowsTransparency = false
         skView.autoresizingMask = [.width, .minYMargin]   // pinned to top, fixed height
-        drawer.autoresizingMask = [.width, .height]
+        // Fixed-height drawer pinned under the strip; the panel resize just clips it.
+        // SwiftUI never re-lays out during the expand animation (avoids constraint-pass loops).
+        drawer.autoresizingMask = [.width, .minYMargin]
+        drawer.sizingOptions = []
         root.addSubview(drawer)
         root.addSubview(skView)
         skView.presentScene(scene)
@@ -151,7 +153,7 @@ final class PanelController {
         let (f, notch) = targetFrame(expanded: model.expanded)
         panel.setFrame(f, display: true)
         skView.frame = NSRect(x: 0, y: f.height - stripHeight, width: f.width, height: stripHeight)
-        drawer.frame = NSRect(x: 0, y: 0, width: f.width, height: max(0, f.height - stripHeight))
+        drawer.frame = NSRect(x: 0, y: f.height - stripHeight - drawerHeight, width: f.width, height: drawerHeight)
         scene.size = skView.bounds.size
         scene.notchRange = notch
     }
@@ -191,17 +193,15 @@ final class PanelController {
         model.keyboardActive ? exitFocusMode() : enterFocusMode()
     }
 
+    /// Focus mode never activates our app (macOS 14+ cooperative activation makes that unreliable and
+    /// it would steal the user's typing focus). Instead the handful of keys we need are registered as
+    /// temporary global Carbon hotkeys, and unregistered on exit — the frontmost app keeps focus.
     func enterFocusMode() {
         guard !model.keyboardActive else { return }
         if !visible { show() }
-        let front = NSWorkspace.shared.frontmostApplication
-        if front?.bundleIdentifier != Bundle.main.bundleIdentifier { previousApp = front }
         pending?.cancel()
         setExpanded(true)
         model.keyboardActive = true
-        panel.allowKey = true
-        NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
         installKeyMonitor()
         bumpIdle()
     }
@@ -212,16 +212,7 @@ final class PanelController {
         removeKeyMonitor()
         idleTimer?.invalidate()
         idleTimer = nil
-        panel.resignKey()
-        panel.allowKey = false
         if !hovering { setExpanded(false) }
-        if let prev = previousApp, !prev.isTerminated {
-            prev.activate()
-        } else {
-            NSApp.hide(nil)
-            panel.orderFrontRegardless() // NSApp.hide hides our panel too; bring the strip back
-        }
-        previousApp = nil
     }
 
     private func bumpIdle() {
@@ -233,42 +224,33 @@ final class PanelController {
         idleTimer = t
     }
 
+    /// Virtual key codes captured while in focus mode.
+    private static let focusKeys: [(Int, DrawerKey)] = [
+        (123, .left), (124, .right), (125, .down), (126, .up),
+        (36, .enter), (76, .enter), (49, .space), (53, .escape), (48, .tab),
+        (15, .reroll), (18, .number(1)), (19, .number(2)), (20, .number(3)),
+    ]
+
     private func installKeyMonitor() {
         removeKeyMonitor()
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.model.keyboardActive else { return event }
-            self.bumpIdle()
-            guard let key = PanelController.drawerKey(for: event) else { return nil } // swallow everything else
-            if self.model.handle(key, game: self.game) { return nil }
-            switch key {
-            case .escape: self.exitFocusMode()
-            case .space: self.game.press()
-            default: break
-            }
-            return nil
+        focusHotKeys = PanelController.focusKeys.compactMap { code, key in
+            HotKeys.shared.register(keyCode: code, modifiers: 0) { [weak self] in self?.handleFocusKey(key) }
+        }
+    }
+
+    private func handleFocusKey(_ key: DrawerKey) {
+        guard model.keyboardActive else { return }
+        bumpIdle()
+        if model.handle(key, game: game) { return }
+        switch key {
+        case .escape: exitFocusMode()
+        case .space: game.press()
+        default: break
         }
     }
 
     private func removeKeyMonitor() {
-        if let m = keyMonitor { NSEvent.removeMonitor(m) }
-        keyMonitor = nil
-    }
-
-    static func drawerKey(for event: NSEvent) -> DrawerKey? {
-        switch event.keyCode {
-        case 123: return .left
-        case 124: return .right
-        case 125: return .down
-        case 126: return .up
-        case 36, 76: return .enter
-        case 49: return .space
-        case 53: return .escape
-        case 48: return .tab
-        default: break
-        }
-        guard let ch = event.charactersIgnoringModifiers?.lowercased().first else { return nil }
-        if ch == "r" { return .reroll }
-        if let n = Int(String(ch)), (1...9).contains(n) { return .number(n) }
-        return nil
+        HotKeys.shared.unregister(focusHotKeys)
+        focusHotKeys = []
     }
 }

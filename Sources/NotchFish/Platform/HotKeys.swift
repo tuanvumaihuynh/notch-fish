@@ -9,23 +9,33 @@ final class HotKeys {
     static let ctrlOpt = UInt32(controlKey | optionKey)
 
     private var handlers: [UInt32: () -> Void] = [:]
-    private var refs: [EventHotKeyRef] = []
+    private var refs: [UInt32: EventHotKeyRef] = [:]
+    private var nextID: UInt32 = 1
     private var installed = false
 
+    /// Returns an id usable with `unregister`, or nil on failure.
     @discardableResult
-    func register(keyCode: Int, modifiers: UInt32, _ handler: @escaping () -> Void) -> Bool {
+    func register(keyCode: Int, modifiers: UInt32, _ handler: @escaping () -> Void) -> UInt32? {
         installIfNeeded()
-        let id = UInt32(handlers.count + 1)
-        handlers[id] = handler
+        let id = nextID
+        nextID += 1
         var ref: EventHotKeyRef?
         let hkID = EventHotKeyID(signature: OSType(0x4E46_4953), id: id) // 'NFIS'
         let status = RegisterEventHotKey(UInt32(keyCode), modifiers, hkID, GetApplicationEventTarget(), 0, &ref)
-        if status == noErr, let ref {
-            refs.append(ref)
-            return true
+        guard status == noErr, let ref else {
+            NSLog("NotchFish: failed to register hotkey \(keyCode) (status \(status))")
+            return nil
         }
-        NSLog("NotchFish: failed to register hotkey \(keyCode) (status \(status))")
-        return false
+        handlers[id] = handler
+        refs[id] = ref
+        return id
+    }
+
+    func unregister(_ ids: [UInt32]) {
+        for id in ids {
+            if let ref = refs.removeValue(forKey: id) { UnregisterEventHotKey(ref) }
+            handlers[id] = nil
+        }
     }
 
     private func installIfNeeded() {
