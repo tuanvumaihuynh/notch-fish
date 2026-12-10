@@ -187,7 +187,7 @@ final class PanelController {
         }
     }
 
-    // MARK: Keyboard focus mode (⌃⌥F)
+    // MARK: Keyboard focus mode (⌃⌥`)
 
     func toggleFocusMode() {
         model.keyboardActive ? exitFocusMode() : enterFocusMode()

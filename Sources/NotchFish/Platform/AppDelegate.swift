@@ -62,8 +62,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         HotKeys.shared.register(keyCode: kVK_ANSI_R, modifiers: HotKeys.ctrlOpt) { [weak self] in
             self?.game.press()
         }
-        // ⌃⌥F — keyboard focus mode for the drawer
-        HotKeys.shared.register(keyCode: kVK_ANSI_F, modifiers: HotKeys.ctrlOpt) { [weak self] in
+        // ⌃⌥` — keyboard focus mode for the drawer
+        HotKeys.shared.register(keyCode: kVK_ANSI_Grave, modifiers: HotKeys.ctrlOpt) { [weak self] in
             self?.panel.toggleFocusMode()
         }
     }
@@ -135,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(i)
         }
         add(menu, panel.visible ? "Hide Strip" : "Show Strip", #selector(toggleStrip))
-        add(menu, "Keyboard Mode (⌃⌥F)", #selector(focusMode))
+        add(menu, "Keyboard Mode (⌃⌥`)", #selector(focusMode))
         menu.addItem(.separator())
 
         add(menu, "Sound", #selector(toggleSound), on: settings.soundOn)
@@ -144,7 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add(menu, "Launch at Login", #selector(toggleLogin), on: SMAppService.mainApp.status == .enabled)
         menu.addItem(.separator())
 
-        let help = NSMenuItem(title: "Reel: ⌃⌥R   ·   Keyboard mode: ⌃⌥F", action: nil, keyEquivalent: "")
+        let help = NSMenuItem(title: "Reel: ⌃⌥R   ·   Keyboard mode: ⌃⌥`", action: nil, keyEquivalent: "")
         help.isEnabled = false
         menu.addItem(help)
         menu.addItem(.separator())

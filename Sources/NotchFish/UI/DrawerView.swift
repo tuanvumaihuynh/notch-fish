@@ -145,7 +145,7 @@ private struct DrawerFooter: View {
         HStack(spacing: 0) {
             Text(model.keyboardActive
                  ? "⎵ reel · ↑↓ select · ⏎ use · 1-3 pick · R reroll · ←→ tabs · ⎋ close"
-                 : "⌃⌥F focus · 1-3 pick · ←→ tabs · ⎋ close")
+                 : "⌃⌥` focus · 1-3 pick · ←→ tabs · ⎋ close")
                 .font(Theme.mono(9))
                 .foregroundStyle(model.keyboardActive ? Theme.cursor.opacity(0.8) : Theme.faint)
             Spacer()

@@ -8,7 +8,7 @@ pick TFT-style augments each expedition, and pull lures & pets from the pearl ga
 | Action | Mouse | Keyboard (works from any app) |
 |---|---|---|
 | Hook / reel (hit the green zone) | Click the strip | `⌃⌥R` |
-| Open drawer | Hover the strip | `⌃⌥F` (keyboard mode) |
+| Open drawer | Hover the strip | `⌃⌥`` (keyboard mode) |
 | In keyboard mode | — | `←/→` tabs · `↑/↓` select · `Enter` buy/pull · `1-3` pick augment · `R` reroll · `Space` reel · `Esc` exit |
 
 Keyboard mode returns focus to your previous app on `Esc` or after 8s idle.
