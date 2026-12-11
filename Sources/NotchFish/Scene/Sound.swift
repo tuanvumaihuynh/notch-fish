@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 
 /// All game sounds, synthesized at runtime (no asset files). Soft and office-friendly.
 enum SFX: Hashable {
@@ -10,64 +11,86 @@ enum SFX: Hashable {
     case miss              // soft splash
     case coin              // upgrade bought
     case click             // generic UI click
+    case focusStart        // warm rising bell: focus session begins
+    case focusEnd          // longer warm bell phrase: focus session done
+    case breakEnd          // gentle two-note: break is over
 }
 
 final class Sound {
     static let shared = Sound()
 
-    private let engine = AVAudioEngine()
+    private let hub = AudioHub.shared
     private var players: [AVAudioPlayerNode] = []
     private var nextPlayer = 0
-    private let format: AVAudioFormat
     private var cache: [SFX: AVAudioPCMBuffer] = [:]
-    private var idleWork: DispatchWorkItem?
+    private var cancellables: Set<AnyCancellable> = []
 
-    /// Master volume (office-friendly default).
-    var volume: Float = 0.32 { didSet { engine.mainMixerNode.outputVolume = volume } }
+    /// Peak level (dBFS -3) every effect is normalized to at volume 1, times a per-effect weight.
+    static let targetPeak: Float = 0.708
 
     private init() {
-        format = AVAudioFormat(standardFormatWithSampleRate: Synth.sampleRate, channels: 1)!
-        for _ in 0..<6 {
+        for _ in 0..<8 {
             let p = AVAudioPlayerNode()
-            engine.attach(p)
-            engine.connect(p, to: engine.mainMixerNode, format: format)
+            hub.engine.attach(p)
+            hub.engine.connect(p, to: hub.sfxMixer, format: hub.monoFormat)
             players.append(p)
         }
-        engine.mainMixerNode.outputVolume = volume
-        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine,
-                                               queue: .main) { [weak self] _ in
-            self?.engine.stop() // restarts lazily on next play (e.g. headphones plugged in)
-        }
+        applyVolume(AppSettings.shared.sfxVolume)
+        AppSettings.shared.$sfxVolume
+            .sink { [weak self] v in self?.applyVolume(v) }
+            .store(in: &cancellables)
+        // Bring up the soundscape controller once Sound exists (it listens to settings & the focus timer).
+        DispatchQueue.main.async { _ = Ambience.shared }
+    }
+
+    private func applyVolume(_ v: Double) {
+        hub.sfxMixer.outputVolume = AudioHub.gain(v, curve: 1.6)
     }
 
     func play(_ sfx: SFX) {
         guard AppSettings.shared.soundOn else { return }
         guard Thread.isMainThread else { DispatchQueue.main.async { self.play(sfx) }; return }
         let buf = buffer(for: sfx)
-        if !engine.isRunning {
-            engine.prepare()
-            do { try engine.start() } catch { return }
-        }
+        guard hub.ensureRunning() else { return }
         let p = players[nextPlayer]
         nextPlayer = (nextPlayer + 1) % players.count
         p.scheduleBuffer(buf, at: nil, options: .interrupts, completionHandler: nil)
         if !p.isPlaying { p.play() }
-        scheduleIdlePause()
+        hub.scheduleIdle()
     }
 
-    /// Pause the engine when quiet so it costs ~0 CPU.
-    private func scheduleIdlePause() {
-        idleWork?.cancel()
-        let w = DispatchWorkItem { [weak self] in self?.engine.pause() }
-        idleWork = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4, execute: w)
-    }
+    /// Short representative chime at the current volume (settings slider preview).
+    func preview() { play(.catchChime(.rare)) }
 
     private func buffer(for sfx: SFX) -> AVAudioPCMBuffer {
         if let b = cache[sfx] { return b }
-        let b = Sound.render(sfx).buffer(format: format)
+        let b = Sound.samples(sfx).buffer(format: hub.monoFormat)
         cache[sfx] = b
         return b
+    }
+
+    /// Rendered, loudness-normalized samples (also used by offline QA renders).
+    static func samples(_ sfx: SFX) -> Synth {
+        var s = render(sfx)
+        s.normalize(peak: targetPeak * weight(sfx))
+        return s
+    }
+
+    /// Per-effect weight so effects feel similarly loud (short clicks need less peak than long chimes).
+    private static func weight(_ sfx: SFX) -> Float {
+        switch sfx {
+        case .cast: return 0.42
+        case .plop: return 0.55
+        case .catchChime: return 0.85
+        case .luckyStart: return 0.7
+        case .luckyClaim: return 0.75
+        case .miss: return 0.5
+        case .coin: return 0.6
+        case .click: return 0.3
+        case .focusStart: return 0.75
+        case .focusEnd: return 0.9
+        case .breakEnd: return 0.75
+        }
     }
 
     // MARK: Sound design
@@ -131,6 +154,28 @@ final class Sound {
         case .click:
             var s = Synth(0.04)
             s.tone(0, 0.02, 1800, wave: .triangle, vol: 0.06)
+            return s
+        case .focusStart:
+            var s = Synth(1.7)
+            s.bell(0, 1.3, note(c5 - 5), vol: 0.10)          // G4
+            s.bell(0.22, 1.4, note(c5 + 2), vol: 0.09)       // D5
+            s.tone(0, 1.2, note(c5 - 17), vol: 0.05, attack: 0.15) // warm low G3 bed
+            s.noise(0, 0.9, vol: 0.008, cutoff: 0.6, highpass: true, shape: .bell)
+            return s
+        case .focusEnd:
+            var s = Synth(2.4)
+            s.bell(0, 1.6, note(c5 + 7), vol: 0.09)          // G5
+            s.bell(0.24, 1.6, note(c5 + 12), vol: 0.09)      // C6
+            s.bell(0.48, 1.9, note(c5 + 16), vol: 0.10)      // E6
+            s.tone(0, 1.8, note(c5 - 12), vol: 0.05, attack: 0.2) // C4 pad
+            s.tone(0, 1.8, note(c5 - 5), vol: 0.035, attack: 0.25) // G4 pad
+            return s
+        case .breakEnd:
+            var s = Synth(1.2)
+            s.tone(0, 0.7, note(c5 + 4), vol: 0.12, attack: 0.01)              // E5
+            s.tone(0, 0.5, note(c5 + 16), wave: .triangle, vol: 0.015)
+            s.tone(0.26, 0.9, note(c5 + 9), vol: 0.12, attack: 0.01)           // A5
+            s.tone(0.26, 0.6, note(c5 + 21), wave: .triangle, vol: 0.015)
             return s
         }
     }
@@ -199,11 +244,29 @@ struct Synth {
         }
     }
 
+    /// Struck-bell timbre: inharmonic partials with longer decay on the fundamental.
+    mutating func bell(_ t0: Double, _ dur: Double, _ f: Double, vol: Float) {
+        let partials: [(ratio: Double, amp: Float, decay: Double)] = [
+            (1.0, 1.0, 1.0), (2.0, 0.35, 0.6), (2.76, 0.22, 0.45), (5.4, 0.08, 0.25), (8.93, 0.03, 0.15),
+        ]
+        for p in partials {
+            tone(t0, dur * p.decay, f * p.ratio, vol: vol * p.amp, attack: 0.003)
+        }
+    }
+
+    /// Scale so the absolute peak equals `peak`.
+    mutating func normalize(peak: Float) {
+        let m = s.reduce(0) { max($0, abs($1)) }
+        guard m > 0 else { return }
+        let g = peak / m
+        for i in s.indices { s[i] *= g }
+    }
+
     func buffer(format: AVAudioFormat) -> AVAudioPCMBuffer {
         let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(s.count))!
         b.frameLength = AVAudioFrameCount(s.count)
         let ch = b.floatChannelData![0]
-        for i in 0..<s.count { ch[i] = tanhf(s[i]) } // soft clip
+        for i in 0..<s.count { let x = s[i]; ch[i] = abs(x) < 0.9 ? x : tanhf(x) } // soft clip only near full scale
         return b
     }
 }
