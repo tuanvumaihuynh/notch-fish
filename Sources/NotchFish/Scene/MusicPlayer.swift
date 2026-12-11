@@ -25,6 +25,17 @@ final class MusicPlayer: ObservableObject {
     /// Another app (Spotify, Apple Music) is playing; our music yields to it.
     @Published private(set) var otherAppPlaying = false
     @Published var ytdlpInstalled = false
+    /// 0...1 while the yt-dlp helper is downloading.
+    @Published private(set) var installProgress: Double?
+    /// Downloaded YouTube audio: file key (video ID) → bytes on disk.
+    @Published private(set) var downloads: [String: Int64] = [:]
+    /// Keys being downloaded right now (playing, prefetch, or "Download" from the menu).
+    @Published private(set) var downloading: Set<String> = []
+    /// Max size of the download cache, in MB (oldest-played songs are removed past this).
+    @Published var cacheLimitMB: Int = 1000 {
+        didSet { d.set(cacheLimitMB, forKey: "music.cacheLimitMB"); YTDLP.trimCache(); refreshDownloads() }
+    }
+    private var installObservation: NSKeyValueObservation?
 
     private var player: AVPlayer?
     private var endObserver: Any?
@@ -37,7 +48,10 @@ final class MusicPlayer: ObservableObject {
     private init() {
         files = load("music.files")
         links = load("music.links")
+        d.register(defaults: ["music.cacheLimitMB": 1000])
+        cacheLimitMB = d.integer(forKey: "music.cacheLimitMB")
         ytdlpInstalled = YTDLP.binary() != nil
+        refreshDownloads()
         AppSettings.shared.$ambienceVolume.sink { [weak self] v in
             self?.player?.volume = AudioHub.gain(v, curve: 1.3)
         }.store(in: &cancellables)
@@ -149,7 +163,7 @@ final class MusicPlayer: ObservableObject {
         guard q.count > 1 else { return }
         let n = q[((index[st] ?? 0) + 1) % q.count]
         guard YTDLP.cachedFile(n.source) == nil, prefetchTask == nil else { return }
-        prefetchTask = YTDLP.download(n.source) { [weak self] _ in self?.prefetchTask = nil }
+        prefetchTask = downloadTracked(n.source) { [weak self] _ in self?.prefetchTask = nil }
     }
     private var prefetchTask: Process?
 
@@ -268,20 +282,81 @@ final class MusicPlayer: ObservableObject {
 
     // MARK: yt-dlp
 
+    /// Where the helper comes from, for the UI ("NotchFish" = our own copy, "Homebrew" = system install).
+    var helperSource: String? {
+        guard let b = YTDLP.binary() else { return nil }
+        return b == YTDLP.ownCopy.path ? "NotchFish" : "Homebrew"
+    }
+
     func installYTDLP() {
-        busy = true
-        status = "Downloading YouTube helper (yt-dlp)…"
-        YTDLP.install { [weak self] ok in
+        installProgress = 0
+        status = nil
+        installObservation = YTDLP.install(progress: { [weak self] f in
+            self?.installProgress = f
+        }) { [weak self] ok in
             guard let self else { return }
-            self.busy = false
+            self.installProgress = nil
+            self.installObservation = nil
             self.ytdlpInstalled = ok
-            self.status = ok ? nil : "Download failed. Install it with: brew install yt-dlp"
+            self.status = ok ? nil : "Download failed. You can also install it with: brew install yt-dlp"
+        }
+    }
+
+    /// Delete our own copy of yt-dlp (a Homebrew install is left alone).
+    func removeYTDLP() {
+        try? FileManager.default.removeItem(at: YTDLP.ownCopy)
+        ytdlpInstalled = YTDLP.binary() != nil
+    }
+
+    // MARK: Downloads
+
+    func isDownloaded(_ t: Track) -> Bool { !t.isFile && downloads[YTDLP.key(t.source)] != nil }
+    func isDownloading(_ t: Track) -> Bool { !t.isFile && downloading.contains(YTDLP.key(t.source)) }
+    var downloadedBytes: Int64 { downloads.values.reduce(0, +) }
+
+    /// Save a song for offline / instant play.
+    func download(_ t: Track) {
+        guard !t.isFile, !isDownloaded(t), !isDownloading(t) else { return }
+        downloadTracked(t.source) { [weak self] r in
+            if case .failure(let e) = r { self?.status = e.localizedDescription }
+        }
+    }
+
+    func deleteDownload(_ t: Track) {
+        guard let f = YTDLP.cachedFile(t.source, touch: false) else { return }
+        try? FileManager.default.removeItem(at: f)
+        refreshDownloads()
+    }
+
+    func clearDownloads() {
+        try? FileManager.default.removeItem(at: YTDLP.cacheDir)
+        refreshDownloads()
+    }
+
+    func refreshDownloads() {
+        let keys: [URLResourceKey] = [.fileSizeKey]
+        let files = (try? FileManager.default.contentsOfDirectory(at: YTDLP.cacheDir, includingPropertiesForKeys: keys)) ?? []
+        var map: [String: Int64] = [:]
+        for f in files where f.pathExtension != "part" && f.pathExtension != "ytdl" {
+            map[f.deletingPathExtension().lastPathComponent] = Int64((try? f.resourceValues(forKeys: Set(keys)).fileSize) ?? 0)
+        }
+        downloads = map
+    }
+
+    @discardableResult
+    private func downloadTracked(_ link: String, _ done: @escaping (Result<URL, Error>) -> Void) -> Process? {
+        let k = YTDLP.key(link)
+        downloading.insert(k)
+        return YTDLP.download(link) { [weak self] r in
+            self?.downloading.remove(k)
+            self?.refreshDownloads()
+            done(r)
         }
     }
 
     private func fetch(_ link: String, _ done: @escaping (Result<URL, Error>) -> Void) {
         resolveTask?.terminate()
-        resolveTask = YTDLP.download(link) { [weak self] r in
+        resolveTask = downloadTracked(link) { [weak self] r in
             self?.resolveTask = nil
             done(r)
         }
@@ -335,9 +410,9 @@ enum YTDLP {
     }
 
     /// Download the official standalone macOS build from the yt-dlp GitHub releases.
-    static func install(_ done: @escaping (Bool) -> Void) {
+    static func install(progress: @escaping (Double) -> Void, _ done: @escaping (Bool) -> Void) -> NSKeyValueObservation {
         let src = URL(string: "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos")!
-        URLSession.shared.downloadTask(with: src) { tmp, resp, _ in
+        let task = URLSession.shared.downloadTask(with: src) { tmp, resp, _ in
             var ok = false
             if let tmp, (resp as? HTTPURLResponse)?.statusCode == 200 {
                 let fm = FileManager.default
@@ -349,7 +424,13 @@ enum YTDLP {
                 }
             }
             DispatchQueue.main.async { done(ok) }
-        }.resume()
+        }
+        let obs = task.progress.observe(\.fractionCompleted) { p, _ in
+            let f = p.fractionCompleted
+            DispatchQueue.main.async { progress(f) }
+        }
+        task.resume()
+        return obs
     }
 
     /// Expand a link into tracks (one video, or every entry of a playlist). Titles only; no stream URLs yet.
@@ -371,7 +452,7 @@ enum YTDLP {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("NotchFish/youtube", isDirectory: true)
     }
-    static let cacheLimit: Int64 = 1_000_000_000
+    static var cacheLimit: Int64 { Int64(max(100, UserDefaults.standard.integer(forKey: "music.cacheLimitMB"))) * 1_000_000 }
 
     /// Stable file key for a link: the video ID when we can find it.
     static func key(_ link: String) -> String {
@@ -382,11 +463,11 @@ enum YTDLP {
         return String(link.unicodeScalars.reduce(UInt64(1469598103934665603)) { ($0 ^ UInt64($1.value)) &* 1099511628211 }, radix: 16)
     }
 
-    static func cachedFile(_ link: String) -> URL? {
+    static func cachedFile(_ link: String, touch: Bool = true) -> URL? {
         let k = key(link)
         let files = (try? FileManager.default.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil)) ?? []
         guard let f = files.first(where: { $0.deletingPathExtension().lastPathComponent == k && $0.pathExtension != "part" }) else { return nil }
-        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: f.path)   // LRU touch
+        if touch { try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: f.path) }   // LRU touch
         return f
     }
 

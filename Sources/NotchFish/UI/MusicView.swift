@@ -339,6 +339,22 @@ private struct PlaylistPanel: View {
                     ForEach(Array(tracks.enumerated()), id: \.element.id) { i, t in
                         TrackRow(index: i + 1, track: t, current: music.nowPlaying == t,
                                  play: { music.play(t, in: style) }, remove: { music.remove(t) })
+                            .contextMenu {
+                                Button("Play") { music.play(t, in: style) }
+                                if !t.isFile {
+                                    if music.isDownloaded(t) {
+                                        Button("Delete Download") { music.deleteDownload(t) }
+                                    } else if !music.isDownloading(t) {
+                                        Button("Download") { music.download(t) }
+                                    }
+                                } else {
+                                    Button("Show in Finder") {
+                                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: t.source)])
+                                    }
+                                }
+                                Divider()
+                                Button("Remove from List", role: .destructive) { music.remove(t) }
+                            }
                     }
                 }
             }
@@ -382,13 +398,9 @@ private struct PlaylistPanel: View {
                     .onSubmit(add)
                 Button("Add", action: add).disabled(link.trimmingCharacters(in: .whitespaces).isEmpty || music.busy)
             }
+            DownloadsBar()
         } else {
-            HStack(spacing: 10) {
-                Button { music.installYTDLP() } label: { Label("Install YouTube helper", systemImage: "arrow.down.circle") }
-                    .disabled(music.busy)
-                Text("Downloads yt-dlp (open source, ~35 MB) from its GitHub releases.")
-                    .font(Theme.label(11, .regular)).foregroundStyle(Theme.tertiary)
-            }
+            HelperCard()
         }
     }
 
@@ -405,6 +417,7 @@ private struct TrackRow: View {
     let play: () -> Void
     let remove: () -> Void
     @State private var hovering = false
+    @ObservedObject private var music = MusicPlayer.shared
 
     var body: some View {
         HStack(spacing: 10) {
@@ -420,6 +433,16 @@ private struct TrackRow: View {
                 .foregroundStyle(current ? Theme.accent : .white.opacity(0.85))
                 .lineLimit(1)
             Spacer()
+            if !track.isFile {
+                if music.isDownloading(track) {
+                    ProgressView().controlSize(.mini).help("Downloading…")
+                } else if music.isDownloaded(track) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.accent.opacity(0.8))
+                        .help("Downloaded — plays instantly. Right-click to delete.")
+                }
+            }
             if hovering {
                 Button(action: remove) { Image(systemName: "xmark") }
                     .buttonStyle(.plain)
@@ -433,6 +456,126 @@ private struct TrackRow: View {
         .contentShape(Rectangle())
         .onTapGesture(count: 2, perform: play)
         .onHover { hovering = $0 }
-        .help("Double-click to play")
+        .help("Double-click to play · right-click for more")
+    }
+}
+
+/// Shown on the YouTube source until the yt-dlp helper is available: says what gets downloaded, from where.
+private struct HelperCard: View {
+    @ObservedObject private var music = MusicPlayer.shared
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 16) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(LinearGradient(colors: [Color(hex: 0xFF4B4B), Color(hex: 0x5A1028)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                Image(systemName: "puzzlepiece.extension.fill")
+                    .font(.system(size: 24, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: 58, height: 58)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("YouTube needs a small helper")
+                    .font(Theme.label(15, .bold))
+                    .foregroundStyle(.white)
+                Text("NotchFish plays YouTube through yt-dlp, a free open-source tool. It isn't bundled with the app, so it's downloaded once when you turn this on.")
+                    .font(Theme.label(12, .regular))
+                    .foregroundStyle(Theme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 4) {
+                    fact("arrow.down.circle", "About 35 MB, from the official yt-dlp releases on GitHub")
+                    fact("folder", "Kept in ~/Library/Application Support/NotchFish/bin")
+                    fact("music.note", "Songs you play are saved to a cache you can manage here")
+                    fact("trash", "Remove it any time from this page")
+                }
+                .padding(.top, 2)
+
+                if let p = music.installProgress {
+                    HStack(spacing: 10) {
+                        ProgressView(value: p).frame(width: 220)
+                        Text("\(Int(p * 100))%")
+                            .font(Theme.label(11.5, .semibold)).monospacedDigit()
+                            .foregroundStyle(Theme.secondary)
+                    }
+                    .padding(.top, 4)
+                } else {
+                    HStack(spacing: 12) {
+                        Button { music.installYTDLP() } label: {
+                            Label("Download yt-dlp", systemImage: "arrow.down.circle.fill")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Link("What is yt-dlp?", destination: URL(string: "https://github.com/yt-dlp/yt-dlp")!)
+                            .font(Theme.label(11.5, .medium))
+                    }
+                    .padding(.top, 4)
+                    Text("Already use Homebrew? `brew install yt-dlp` works too — NotchFish finds it.")
+                        .font(Theme.label(11, .regular))
+                        .foregroundStyle(Theme.tertiary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.04)))
+    }
+
+    private func fact(_ symbol: String, _ text: String) -> some View {
+        Label {
+            Text(text).font(Theme.label(11.5, .regular)).foregroundStyle(Theme.secondary)
+        } icon: {
+            Image(systemName: symbol).font(.system(size: 11)).foregroundStyle(Theme.tertiary)
+        }
+    }
+}
+
+/// Storage summary for downloaded YouTube songs: size, limit, clear, and the helper itself.
+private struct DownloadsBar: View {
+    @ObservedObject private var music = MusicPlayer.shared
+    private let limits = [500, 1000, 2000, 5000, 10000]
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "internaldrive").font(.system(size: 11)).foregroundStyle(Theme.tertiary)
+            Text("Downloaded \(music.downloads.count) song\(music.downloads.count == 1 ? "" : "s") · \(mb(music.downloadedBytes))")
+                .font(Theme.label(11.5, .medium))
+                .foregroundStyle(Theme.secondary)
+            Text("of").font(Theme.label(11.5, .regular)).foregroundStyle(Theme.tertiary)
+            Picker("", selection: $music.cacheLimitMB) {
+                ForEach(limits, id: \.self) { Text(mb(Int64($0) * 1_000_000)).tag($0) }
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .fixedSize()
+            .controlSize(.small)
+            .help("When full, the songs you played longest ago are removed.")
+            Spacer()
+            Menu {
+                Button("Show Downloads in Finder") {
+                    try? FileManager.default.createDirectory(at: YTDLP.cacheDir, withIntermediateDirectories: true)
+                    NSWorkspace.shared.open(YTDLP.cacheDir)
+                }
+                Button("Delete All Downloads", role: .destructive) { music.clearDownloads() }
+                    .disabled(music.downloads.isEmpty)
+                Divider()
+                if music.helperSource == "NotchFish" {
+                    Button("Remove yt-dlp Helper", role: .destructive) { music.removeYTDLP() }
+                } else {
+                    Text("Using yt-dlp from Homebrew")
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.04)))
+    }
+
+    private func mb(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
 }
