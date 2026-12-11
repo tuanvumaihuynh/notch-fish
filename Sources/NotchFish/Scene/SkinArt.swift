@@ -23,7 +23,7 @@ struct SkinFrames {
 
 enum SkinArt {
     /// Shared canvas size in pixels for all skins.
-    static let canvas = CGSize(width: 16, height: 16)
+    static let canvas = CGSize(width: 14, height: 14)
 
     /// Frames for a skin id (falls back to the default angler). Cached.
     static func frames(_ skinID: String) -> SkinFrames {
