@@ -25,14 +25,18 @@ enum SkinArt {
     /// Shared canvas size in pixels for all skins.
     static let canvas = CGSize(width: 14, height: 14)
 
+    /// All pixel grids: originals + FAN PACK. To remove the fan pack, delete Scene/Skins/FanSkinGrids.swift and
+    /// Core/FanSkins.swift, and change this line to `SkinGrids.all`.
+    static let grids: [String: SkinGrids.Def] = SkinGrids.all.merging(SkinGrids.fan) { a, _ in a }
+
     private static var cache: [String: SkinFrames] = [:]
     private static var imageCache: [String: [NSImage]] = [:]
 
     /// Frames for a skin id (falls back to the default angler). Cached.
     static func frames(_ skinID: String) -> SkinFrames {
-        let id = SkinGrids.all[skinID] != nil ? skinID : Skins.defaultID
+        let id = grids[skinID] != nil ? skinID : Skins.defaultID
         if let f = cache[id] { return f }
-        guard let def = SkinGrids.all[id] else {
+        guard let def = grids[id] else {
             // Should never happen (default is always generated); keep the old 8×8 fisher as a safety net.
             let idle = FishArt.fisher(pulling: false)
             return SkinFrames(idle: [idle], blink: idle, pull: FishArt.fisher(pulling: true), nod: idle,
