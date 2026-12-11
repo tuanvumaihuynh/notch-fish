@@ -384,6 +384,11 @@ private struct SkinDetail: View {
     private var frames: [NSImage] { SkinPreviewCache.frames(skin.id) }
     private var art: Bool { SkinPreviewCache.isArt(skin.id) }
 
+    /// After equipping, let the sparkle play for a beat, then dismiss the sheet.
+    private func closeSoon() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { close() }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .top) {
@@ -483,6 +488,7 @@ private struct SkinDetail: View {
                         withAnimation(.snappy) { game.equip(skin) }
                         CharacterAudio.shared.play(.equip, skin: skin.id)
                         sparkle += 1
+                        closeSoon()
                     }
                         .buttonStyle(PillButtonStyle(fill: Theme.accent))
                 } else {
@@ -490,8 +496,11 @@ private struct SkinDetail: View {
                     Spacer()
                     Button("Buy & Equip") {
                         withAnimation(.snappy) { game.buy(skin) }
-                        if game.owns(skin) { CharacterAudio.shared.play(.equip, skin: skin.id) }
                         sparkle += 1
+                        if game.owns(skin) {
+                            CharacterAudio.shared.play(.equip, skin: skin.id)
+                            closeSoon()
+                        }
                     }
                         .buttonStyle(PillButtonStyle(fill: Theme.gold))
                         .disabled(!game.canBuy(skin))
