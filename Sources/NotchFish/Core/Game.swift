@@ -43,6 +43,7 @@ enum GameEvent {
     case caught(CatchResult)
     case missed(Species)             // slipped away
     case upgraded(UpgradeKind)
+    case skinChanged(String)
 }
 
 struct DexEntry: Codable {
@@ -71,6 +72,8 @@ final class Game: ObservableObject {
     @Published var totalMisses = 0
     @Published var recent: [CatchResult] = []      // newest first, max 50
     @Published var today = DayStats()
+    @Published var ownedSkins: Set<String> = [Skins.defaultID]
+    @Published var equippedSkin: String = Skins.defaultID
 
     // Transient
     @Published var lastCatch: CatchResult?
@@ -107,9 +110,9 @@ final class Game: ObservableObject {
     var baseMissChance: Double { max(0.06, 0.28 * pow(0.88, Double(level(.rod)))) }
     func missChance(_ s: Species) -> Double { min(0.6, baseMissChance + 0.03 * Double(s.rarity.rawValue)) }
 
-    /// Set by the platform while a Focus session runs (FocusTimer.isFocusing).
+    /// DEPRECATED (Pomodoro removed); no effect.
     @Published var focusBonusActive = false
-    var goldMultiplier: Double { (1 + 0.10 * Double(level(.line))) * (focusBonusActive ? 1 + FocusTimer.gameBonus : 1) }
+    var goldMultiplier: Double { 1 + 0.10 * Double(level(.line)) }
     var luck: Double { 0.12 * Double(level(.luck)) }
     var offlineCapHours: Double { 2 + Double(level(.bucket)) }
 
@@ -128,6 +131,25 @@ final class Game: ObservableObject {
     }
 
     func togglePause() { userPaused.toggle() }
+
+    // MARK: Skins
+
+    func owns(_ skin: Skin) -> Bool { ownedSkins.contains(skin.id) }
+    func canBuy(_ skin: Skin) -> Bool { !owns(skin) && gold >= skin.price }
+
+    func buy(_ skin: Skin) {
+        guard canBuy(skin) else { return }
+        gold -= skin.price
+        ownedSkins.insert(skin.id)
+        equippedSkin = skin.id
+        emit(.skinChanged(skin.id))
+    }
+
+    func equip(_ skin: Skin) {
+        guard owns(skin), equippedSkin != skin.id else { return }
+        equippedSkin = skin.id
+        emit(.skinChanged(skin.id))
+    }
 
     /// Click on the notch during a Lucky Bite. Returns true if it claimed one.
     @discardableResult
@@ -297,6 +319,8 @@ final class Game: ObservableObject {
         var recent: [CatchResult]
         var today: DayStats
         var lastSeen: Date
+        var ownedSkins: [String]?
+        var equippedSkin: String?
     }
 
     static var saveURL: URL {
@@ -310,7 +334,7 @@ final class Game: ObservableObject {
         lastSeen = Date()
         let s = Save(gold: gold, upgrades: Dictionary(uniqueKeysWithValues: upgrades.map { ($0.key.rawValue, $0.value) }),
                      dex: dex, totalCatches: totalCatches, totalMisses: totalMisses, recent: recent,
-                     today: today, lastSeen: lastSeen)
+                     today: today, lastSeen: lastSeen, ownedSkins: Array(ownedSkins), equippedSkin: equippedSkin)
         if let data = try? JSONEncoder().encode(s) { try? data.write(to: Game.saveURL, options: .atomic) }
     }
 
@@ -322,6 +346,8 @@ final class Game: ObservableObject {
             g.dex = s.dex; g.totalCatches = s.totalCatches; g.totalMisses = s.totalMisses
             g.recent = s.recent; g.today = s.today; g.lastSeen = s.lastSeen
             g.lastCatch = s.recent.first
+            g.ownedSkins = Set(s.ownedSkins ?? []).union([Skins.defaultID]).filter { Skins.byID[$0] != nil }
+            g.equippedSkin = s.equippedSkin.flatMap { g.ownedSkins.contains($0) ? $0 : nil } ?? Skins.defaultID
         }
         return g
     }
@@ -329,12 +355,13 @@ final class Game: ObservableObject {
     func reset() {
         gold = 0; upgrades = [:]; dex = [:]; totalCatches = 0; totalMisses = 0
         recent = []; today = DayStats(); lastCatch = nil
+        ownedSkins = [Skins.defaultID]; equippedSkin = Skins.defaultID; emit(.skinChanged(Skins.defaultID))
         setPhase(.waiting(remaining: 3, total: 3))
         save()
     }
 
     #if DEBUG
-    func debugGrant() { gold += 5000 }
+    func debugGrant() { gold += 50_000 }
     /// Skip straight to the next bite.
     func debugBiteNow() { if case .waiting = phase { setPhase(.waiting(remaining: 0.1, total: 0.1)) } }
     #endif

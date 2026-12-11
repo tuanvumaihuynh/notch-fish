@@ -323,6 +323,7 @@ final class FishScene: SKScene {
 
     private func handle(_ e: GameEvent) {
         switch e {
+        case .skinChanged: break
         case .cast:
             castT = 0
             slack = 3

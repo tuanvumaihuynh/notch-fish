@@ -70,7 +70,7 @@ struct SettingsView: View {
                         row("Soundscape outside focus", settings.ambienceAlways ? "Always playing." : "Only during focus sessions.",
                             symbol: "infinity") {
                             HStack(spacing: 10) {
-                                Button("Focus settings") { MainWindowController.shared.state.section = .focus }
+                                Button("Music") { MainWindowController.shared.state.section = .music }
                                     .buttonStyle(.link)
                                     .font(Theme.label(11.5, .medium))
                                 Toggle("", isOn: $settings.ambienceAlways)

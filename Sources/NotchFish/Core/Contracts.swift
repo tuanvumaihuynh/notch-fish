@@ -38,7 +38,9 @@ final class AppSettings: ObservableObject {
     /// 0...1 volume for the background soundscape.
     @Published var ambienceVolume: Double { didSet { d.set(ambienceVolume, forKey: "ambienceVolume") } }
     @Published var ambienceStyle: AmbienceStyle { didSet { d.set(ambienceStyle.rawValue, forKey: "ambienceStyle") } }
-    /// false: soundscape plays only during Focus sessions. true: always on.
+    /// Music play/pause (Music page & menu). Music plays when soundOn && musicPlaying && style != .off.
+    @Published var musicPlaying: Bool { didSet { d.set(musicPlaying, forKey: "musicPlaying") } }
+    /// DEPRECATED (Pomodoro removed) — do not use; kept until all callers are gone.
     @Published var ambienceAlways: Bool { didSet { d.set(ambienceAlways, forKey: "ambienceAlways") } }
 
     @Published var focusMinutes: Int { didSet { d.set(focusMinutes, forKey: "focusMinutes") } }
@@ -55,7 +57,7 @@ final class AppSettings: ObservableObject {
             "soundOn": true, "hapticsOn": true, "pauseOnCamera": true, "showStrip": true,
             "sfxVolume": 0.8, "ambienceVolume": 0.5, "ambienceStyle": AmbienceStyle.lofi.rawValue,
             "ambienceAlways": false, "focusMinutes": 25, "breakMinutes": 5, "longBreakMinutes": 15,
-            "autoContinue": false,
+            "autoContinue": false, "musicPlaying": true,
         ])
         soundOn = d.bool(forKey: "soundOn")
         hapticsOn = d.bool(forKey: "hapticsOn")
@@ -69,17 +71,19 @@ final class AppSettings: ObservableObject {
         breakMinutes = d.integer(forKey: "breakMinutes")
         longBreakMinutes = d.integer(forKey: "longBreakMinutes")
         autoContinue = d.bool(forKey: "autoContinue")
+        musicPlaying = d.bool(forKey: "musicPlaying")
     }
 }
 
 /// Sections of the main window sidebar.
 enum MainSection: String, CaseIterable, Identifiable {
-    case aquarium, focus, shop, dex, settings
+    case aquarium, music, wardrobe, shop, dex, settings
     var id: String { rawValue }
     var title: String {
         switch self {
         case .aquarium: return "Aquarium"
-        case .focus: return "Focus"
+        case .music: return "Music"
+        case .wardrobe: return "Wardrobe"
         case .shop: return "Tackle Shop"
         case .dex: return "Fish-dex"
         case .settings: return "Settings"
@@ -88,7 +92,8 @@ enum MainSection: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .aquarium: return "fish"
-        case .focus: return "timer"
+        case .music: return "music.note"
+        case .wardrobe: return "tshirt"
         case .shop: return "bag"
         case .dex: return "book.closed"
         case .settings: return "gearshape"

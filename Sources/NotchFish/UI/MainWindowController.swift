@@ -80,7 +80,7 @@ struct MainView: View {
                 case .shop: ShopView(game: game)
                 case .dex: DexView(game: game)
                 case .settings: SettingsView(game: game)
-                case .focus: FocusView(game: game)
+                case .music, .wardrobe: Text("TODO").foregroundStyle(.white)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -125,7 +125,7 @@ struct Sidebar: View {
             VStack(spacing: 3) {
                 ForEach(MainSection.allCases) { s in
                     NavItem(section: s, selected: state.section == s,
-                            badge: s == .focus && focus.isActive ? FocusTimer.format(focus.remaining) : nil,
+                            badge: nil,
                             badgeColor: focus.mode.isBreak ? Color(hex: 0xA78BFA) : Theme.accent) {
                         withAnimation(.easeInOut(duration: 0.18)) { state.section = s }
                     }
