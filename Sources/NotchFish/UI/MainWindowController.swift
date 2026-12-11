@@ -4,6 +4,26 @@ import SwiftUI
 /// Selection state shared between the controller and the SwiftUI tree.
 final class WindowState: ObservableObject {
     @Published var section: MainSection = .aquarium
+    /// Window is open (not closed). While false the SwiftUI tree is torn down so nothing observes
+    /// the game or animates in the background.
+    @Published var open = false
+    /// Window is on screen, not minimized or fully occluded → run decorative animations.
+    @Published var live = false
+}
+
+/// Hosting root: builds the real UI only while the window is open.
+struct MainRoot: View {
+    let game: Game
+    @ObservedObject var state: WindowState
+
+    var body: some View {
+        if state.open {
+            MainView(game: game, state: state)
+                .environment(\.animationsLive, state.live)
+        } else {
+            Color(hex: 0x060F17)
+        }
+    }
 }
 
 /// The main NotchFish window (Aquarium / Music / Wardrobe / Tackle Shop / Fish-dex / Settings).
@@ -19,6 +39,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         guard game != nil else { return }
         if window == nil { build() }
         state.section = section
+        state.open = true
+        state.live = true
         // Show a Dock icon while the main window is open (app is .accessory otherwise).
         if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
         NSApp.activate()
@@ -43,7 +65,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         w.backgroundColor = NSColor(srgbRed: 0.03, green: 0.07, blue: 0.10, alpha: 1)
         w.collectionBehavior = [.fullScreenPrimary]
 
-        let host = NSHostingController(rootView: MainView(game: game, state: state))
+        let host = NSHostingController(rootView: MainRoot(game: game, state: state))
         host.sizingOptions = []
         w.contentViewController = host
         w.setContentSize(NSSize(width: 960, height: 640))
@@ -58,16 +80,24 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     @objc private func occlusionChanged(_ n: Notification) {
         guard let w = window else { return }
-        AquariumStage.shared?.setVisible(w.isVisible && w.occlusionState.contains(.visible) && !w.isMiniaturized)
+        let live = w.isVisible && w.occlusionState.contains(.visible) && !w.isMiniaturized
+        AquariumStage.shared?.setVisible(live)
+        if state.live != live { state.live = live }
     }
 
     func windowWillClose(_ notification: Notification) {
         AquariumStage.shared?.setVisible(false)
+        state.live = false
+        // Tear the SwiftUI tree down after the close animation so nothing keeps updating offscreen.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            guard let self, !(self.window?.isVisible ?? false) else { return }
+            self.state.open = false
+        }
         // Back to a menu-bar-only app: drop the Dock icon once the window is gone.
         DispatchQueue.main.async { NSApp.setActivationPolicy(.accessory) }
     }
-    func windowDidMiniaturize(_ notification: Notification) { AquariumStage.shared?.setVisible(false) }
-    func windowDidDeminiaturize(_ notification: Notification) { AquariumStage.shared?.setVisible(true) }
+    func windowDidMiniaturize(_ notification: Notification) { AquariumStage.shared?.setVisible(false); state.live = false }
+    func windowDidDeminiaturize(_ notification: Notification) { AquariumStage.shared?.setVisible(true); state.live = true }
 }
 
 // MARK: - Root view

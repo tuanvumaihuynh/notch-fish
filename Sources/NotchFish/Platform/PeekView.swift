@@ -3,7 +3,24 @@ import SwiftUI
 /// Bumped whenever the peek opens so relative times are fresh.
 final class PeekState: ObservableObject {
     @Published var now = Date()
+    /// True only while the island is expanded (or animating open/closed). While false the card's
+    /// SwiftUI tree is torn down, so it doesn't observe the game or run animations in the background.
+    @Published var visible = false
     func refresh() { now = Date() }
+}
+
+/// Root of the peek hosting view: only builds (and observes) the card while it's visible.
+struct PeekRoot: View {
+    let game: Game
+    @ObservedObject var state: PeekState
+
+    var body: some View {
+        if state.visible {
+            PeekView(game: game, state: state)
+        } else {
+            Color.clear
+        }
+    }
 }
 
 /// The card that slides out under the notch on hover. Look-only: no buttons.

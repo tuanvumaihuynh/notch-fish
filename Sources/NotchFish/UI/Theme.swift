@@ -167,3 +167,16 @@ struct GoldPill: View {
         .animation(.snappy, value: amount)
     }
 }
+
+
+// MARK: - Animation gating
+
+private struct AnimationsLiveKey: EnvironmentKey { static let defaultValue = true }
+
+extension EnvironmentValues {
+    /// False when the hosting window/card isn't visible: decorative TimelineView animations pause.
+    var animationsLive: Bool {
+        get { self[AnimationsLiveKey.self] }
+        set { self[AnimationsLiveKey.self] = newValue }
+    }
+}

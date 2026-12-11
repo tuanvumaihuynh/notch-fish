@@ -128,6 +128,7 @@ final class Ambience {
         p.volume = 0
         p.scheduleBuffer(buf, at: nil, options: .loops, completionHandler: nil)
         p.play()
+        posAnchor = nil
         playerStyle[idx] = style
         targets[idx] = 1
         current = idx
@@ -189,8 +190,22 @@ final class Ambience {
 
     /// Seconds into the current loop's musical timeline (beat 0 = loop start = first downbeat),
     /// compensated for output latency and interpolated between render cycles.
+    /// Cheap per-frame position: re-anchors on the player clock at most once a second
+    /// (`playerTime(forNodeTime:)` is expensive) and extrapolates on the host clock in between.
     private func musicPosition() -> Double {
-        guard let i = syncPlayer, let st = playerStyle[i], let buf = cache[st] else { return 0 }
+        guard let i = syncPlayer, let st = playerStyle[i], let buf = cache[st] else { posAnchor = nil; return 0 }
+        let now = CACurrentMediaTime()
+        let lenSec = Double(buf.frameLength) / AudioHub.sampleRate
+        if let a = posAnchor, a.player == i, a.style == st, now - a.host < 1.0, lenSec > 0 {
+            return (a.pos + (now - a.host)).truncatingRemainder(dividingBy: lenSec)
+        }
+        let p = exactMusicPosition(i, buf)
+        posAnchor = (i, st, now, p)
+        return p
+    }
+    private var posAnchor: (player: Int, style: AmbienceStyle, host: Double, pos: Double)?
+
+    private func exactMusicPosition(_ i: Int, _ buf: AVAudioPCMBuffer) -> Double {
         let p = players[i]
         guard let nt = p.lastRenderTime, let pt = p.playerTime(forNodeTime: nt) else { return 0 }
         let len = Int64(buf.frameLength)
@@ -235,7 +250,7 @@ final class Ambience {
         }
         sync.energy = max(0, min(1, fade * curve))
         if syncTimer == nil {
-            let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in self?.updateSync() }
+            let t = Timer(timeInterval: 1.0 / 15.0, repeats: true) { [weak self] _ in self?.updateSync() }
             RunLoop.main.add(t, forMode: .common)
             syncTimer = t
         }
@@ -253,6 +268,7 @@ final class Ambience {
             players[i].volume = 0
         }
         current = nil
+        posAnchor = nil
         updateSync()
         refresh()
     }

@@ -44,7 +44,9 @@ final class AudioHub {
     }
 
     /// Pause the engine after `delay` seconds unless something still needs it.
-    func scheduleIdle(after delay: Double = 4) {
+    /// Default is long (60s): restarting the engine blocks the main thread ~100ms, and bites come
+    /// every ~10–45s, so pausing after each SFX caused a hitch on nearly every bite.
+    func scheduleIdle(after delay: Double = 60) {
         idleWork?.cancel()
         let w = DispatchWorkItem { [weak self] in
             guard let self, !self.keepAlive() else { return }

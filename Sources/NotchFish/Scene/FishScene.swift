@@ -573,7 +573,20 @@ final class FishScene: SKScene {
 
     // MARK: Rod & line
 
+    // Rebuilding an SKShapeNode path re-tessellates it; skip when nothing moved visibly (< 0.1pt).
+    private var lastRodKey = SIMD4<Float>(repeating: .nan)
+    private var lastLineKey = SIMD4<Float>(repeating: .nan)
+    private var lastLineSlack: CGFloat = .nan
+    private var lastRodBend: CGFloat = .nan
+    private static func quant(_ a: CGPoint, _ b: CGPoint) -> SIMD4<Float> {
+        SIMD4(Float((a.x * 10).rounded()), Float((a.y * 10).rounded()), Float((b.x * 10).rounded()), Float((b.y * 10).rounded()))
+    }
+
     private func drawRod(tip: CGPoint, bend: CGFloat) {
+        let key = Self.quant(tip, hand)
+        let b = (bend * 10).rounded()
+        if key == lastRodKey && b == lastRodBend { return }
+        lastRodKey = key; lastRodBend = b
         let p = CGMutablePath()
         p.move(to: hand)
         let ctrl = CGPoint(x: (hand.x + tip.x) / 2, y: (hand.y + tip.y) / 2 + 2 + bend * 0.6)
@@ -582,6 +595,10 @@ final class FishScene: SKScene {
     }
 
     private func drawLine(from tip: CGPoint, to end: CGPoint) {
+        let key = Self.quant(tip, end)
+        let sl = (slack * 10).rounded()
+        if key == lastLineKey && sl == lastLineSlack { return }
+        lastLineKey = key; lastLineSlack = sl
         let p = CGMutablePath()
         p.move(to: tip)
         let ctrl = CGPoint(x: (tip.x + end.x) / 2, y: min(tip.y, end.y) - slack)
@@ -813,13 +830,17 @@ final class FishScene: SKScene {
         dimLabel.text = game.cameraPaused ? "on a call" : "zz"
     }
 
-    /// Busy moments render at 60fps for smoothness; quiet water idles at 20fps to save energy.
+    /// Fast motion (cast, catch arc) renders at 60fps; bites/particles at 30; music/critter/fidget
+    /// motion at 15; quiet water idles at 12fps — the strip is tiny pixel art, so this is invisible
+    /// but keeps the always-on app near ~1–2% CPU.
     private func tuneFrameRate() {
-        let busy = castT < 1 || flight != nil || hop != nil || !live.isEmpty
-            || game.phaseKind == .hooking || game.phaseKind == .lucky
+        // Only real fast motion gets 60fps. Lingering particles (lucky motes, sparkles) are slow
+        // drifters: 30fps is plenty — otherwise a 12s Lucky Bite would pin the strip at 60fps.
+        let busy = castT < 1 || flight != nil || hop != nil
+        let biting = game.phaseKind == .hooking || game.phaseKind == .lucky || !live.isEmpty
         let lively = fx.rainMix > 0.05 || fx.lofiMix > 0.05 || critter.isFlying || jump != nil
             || shakeT < 1 || fidget != nil
-        let fps = busy ? 60 : (lively ? 30 : 20)
+        let fps = busy ? 60 : (biting ? 30 : (lively ? 15 : 12))
         if fps != lastFPS, let v = view {
             lastFPS = fps
             v.preferredFramesPerSecond = fps

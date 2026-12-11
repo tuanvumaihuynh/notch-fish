@@ -68,10 +68,11 @@ struct SkinSprite: View {
     var scale: CGFloat = 8
     var fps: Double = 6
     var paused = false
+    @Environment(\.animationsLive) private var live
 
     var body: some View {
         let frames = SkinPreviewCache.frames(skinID)
-        TimelineView(.periodic(from: .now, by: 1 / fps)) { ctx in
+        TimelineView(.animation(minimumInterval: 1 / fps, paused: paused || !live)) { ctx in
             let i = frames.isEmpty ? 0 : (paused ? 0 : Int(ctx.date.timeIntervalSinceReferenceDate * fps) % frames.count)
             if let img = frames.isEmpty ? nil : frames[i] {
                 Image(nsImage: img)
@@ -301,8 +302,9 @@ enum MythicGradient {
 struct MythicBorder: View {
     var radius: CGFloat
     var width: CGFloat = 2
+    @Environment(\.animationsLive) private var live
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30)) { ctx in
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: !live)) { ctx in
             let angle = Angle.degrees(ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 6) / 6 * 360)
             let gradient = AngularGradient(colors: MythicGradient.colors, center: .center, angle: angle)
             ZStack {

@@ -92,7 +92,7 @@ final class NotchController {
     private let rimLayer = CAShapeLayer()      // golden breathing border during Lucky Bites
     private let maskLayer = CAShapeLayer()
     private let skView = PassthroughSKView()
-    private let peek: PassthroughHostingView<PeekView>
+    private let peek: PassthroughHostingView<PeekRoot>
     private let peekState = PeekState()
 
     // Geometry (panel coordinates, y-up)
@@ -123,7 +123,7 @@ final class NotchController {
     init(game: Game) {
         self.game = game
         scene = FishScene(size: CGSize(width: 420, height: 32), game: game)
-        peek = PassthroughHostingView(rootView: PeekView(game: game, state: peekState))
+        peek = PassthroughHostingView(rootView: PeekRoot(game: game, state: peekState))
 
         root.wantsLayer = true
         panel.contentView = root
@@ -149,9 +149,11 @@ final class NotchController {
         root.addSubview(content)
 
         skView.preferredFramesPerSecond = 30
+        skView.isPaused = true      // unpaused by show(); a hidden strip never renders
         skView.ignoresSiblingOrder = true
         skView.allowsTransparency = false
-        content.addSubview(skView)
+        // Not added to `content` until show(): an SKView in a window keeps its display link firing
+        // at the screen refresh rate even when paused, so a hidden strip must leave the hierarchy.
 
         peek.sizingOptions = []
         peek.wantsLayer = true
@@ -177,6 +179,8 @@ final class NotchController {
 
     func show() {
         visible = true
+        if skView.superview == nil { content.addSubview(skView, positioned: .below, relativeTo: peek) }
+        skView.isPaused = false
         panel.orderFrontRegardless()
     }
 
@@ -185,6 +189,8 @@ final class NotchController {
         setExpanded(false, animated: false)
         panel.ignoresMouseEvents = true
         panel.orderOut(nil)
+        skView.isPaused = true   // no rendering while the strip is hidden
+        skView.removeFromSuperview()  // …and no display-link callbacks either
     }
 
     // MARK: Layout
@@ -272,6 +278,7 @@ final class NotchController {
         }
 
         if value {
+            peekState.visible = true
             peekState.refresh()
             if game.offlineReport != nil { shownOffline = true }
             peek.alphaValue = 0
@@ -293,6 +300,7 @@ final class NotchController {
                 peek.animator().alphaValue = 0
             }, completionHandler: { [weak self] in
                 guard let self, self.peekGeneration == gen else { return }
+                if !self.expanded { self.peekState.visible = false }
                 if self.shownOffline {
                     self.shownOffline = false
                     self.game.offlineReport = nil

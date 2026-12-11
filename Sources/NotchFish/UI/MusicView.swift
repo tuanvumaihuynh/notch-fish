@@ -104,6 +104,7 @@ struct Artwork: View {
     let style: AmbienceStyle
     let playing: Bool
     var size: CGFloat = 196
+    @Environment(\.animationsLive) private var live
 
     var body: some View {
         let (a, b) = style.palette
@@ -111,7 +112,7 @@ struct Artwork: View {
             RoundedRectangle(cornerRadius: size * 0.12, style: .continuous)
                 .fill(LinearGradient(colors: [Color(hex: a), Color(hex: b)], startPoint: .topLeading, endPoint: .bottomTrailing))
             // Soft moving glow.
-            TimelineView(.animation(minimumInterval: 1 / 20, paused: !playing)) { ctx in
+            TimelineView(.animation(minimumInterval: 1 / 20, paused: !playing || !live)) { ctx in
                 let t = ctx.date.timeIntervalSinceReferenceDate
                 Circle()
                     .fill(Color.white.opacity(0.16))
@@ -146,9 +147,10 @@ struct EQBars: View {
     var barWidth: CGFloat = 2
     var spacing: CGFloat? = nil
     var paused = false
+    @Environment(\.animationsLive) private var live
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 24, paused: paused)) { ctx in
+        TimelineView(.animation(minimumInterval: 1 / 24, paused: paused || !live)) { ctx in
             let t = ctx.date.timeIntervalSinceReferenceDate
             HStack(alignment: .bottom, spacing: spacing ?? barWidth * 0.9) {
                 ForEach(0..<count, id: \.self) { i in
