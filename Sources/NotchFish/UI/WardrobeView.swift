@@ -2,18 +2,34 @@ import SwiftUI
 
 /// Caches skin preview frames, pre-upscaled with nearest-neighbour so they stay crisp no matter how
 /// SwiftUI resamples them. Each image keeps its NATIVE pixel size as `size` (points).
+/// Skins with bundled art (Resources/Skins/<id>/*.png, 64px) use those frames; others fall back to SkinArt.
 enum SkinPreviewCache {
-    static let upscale = 16
+    static let artFrameNames = ["idle", "idle_b", "pull", "fidget"]
     private static var cache: [String: [NSImage]] = [:]
+    private static var splashCache: [String: NSImage?] = [:]
+
+    static func isArt(_ id: String) -> Bool { Assets.hasArt(id) }
 
     static func frames(_ id: String) -> [NSImage] {
         if let f = cache[id] { return f }
-        let f = SkinArt.previewFrames(id).map(crisp)
+        let f: [NSImage]
+        if isArt(id) {
+            f = artFrameNames.compactMap { Assets.skinFrame(id, $0) }.map { crisp($0, upscale: 4) }
+        } else {
+            f = SkinArt.previewFrames(id).map { crisp($0, upscale: 16) }
+        }
         cache[id] = f
         return f
     }
 
-    private static func crisp(_ img: NSImage) -> NSImage {
+    static func splash(_ id: String) -> NSImage? {
+        if let s = splashCache[id] { return s }
+        let s = Assets.splash(id)
+        splashCache[id] = s
+        return s
+    }
+
+    private static func crisp(_ img: NSImage, upscale: Int) -> NSImage {
         guard let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return img }
         let w = cg.width * upscale, h = cg.height * upscale
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
@@ -62,16 +78,21 @@ struct WardrobeView: View {
 
 // MARK: - Animated sprite
 
-/// Cycles a skin's preview frames at ~6fps with crisp integer scaling.
+/// Cycles a skin's preview frames with crisp integer scaling: ~6fps for pixel-grid skins,
+/// ~3fps (idle → idle_b → pull → fidget) for 64px art skins, drawn at `artScale`.
 struct SkinSprite: View {
     let skinID: String
     var scale: CGFloat = 8
+    var artScale: CGFloat = 2
     var fps: Double = 6
     var paused = false
     @Environment(\.animationsLive) private var live
 
     var body: some View {
         let frames = SkinPreviewCache.frames(skinID)
+        let art = SkinPreviewCache.isArt(skinID)
+        let scale = art ? artScale : self.scale
+        let fps = art ? 3 : self.fps
         TimelineView(.animation(minimumInterval: 1 / fps, paused: paused || !live)) { ctx in
             let i = frames.isEmpty ? 0 : (paused ? 0 : Int(ctx.date.timeIntervalSinceReferenceDate * fps) % frames.count)
             if let img = frames.isEmpty ? nil : frames[i] {
@@ -87,6 +108,7 @@ struct SkinSprite: View {
 /// Little night-pond diorama behind the sprite: sky, water band, dock planks.
 struct PondBackdrop: View {
     var tier: Rarity
+    var showDock = true   // art skins have their own dock baked in
     var body: some View {
         GeometryReader { g in
             let h = g.size.height
@@ -99,6 +121,7 @@ struct PondBackdrop: View {
                     .frame(height: h * 0.26)
                     .overlay(alignment: .top) { Rectangle().fill(Color.white.opacity(0.18)).frame(height: 1) }
                 // Dock
+                if showDock {
                 HStack(spacing: 2) {
                     ForEach(0..<5, id: \.self) { _ in Rectangle().fill(Color(hex: 0x6B4A2F)) }
                 }
@@ -113,6 +136,7 @@ struct PondBackdrop: View {
                     .offset(y: h * 0.18)
                 }
                 .padding(.bottom, h * 0.26 - 2)
+                }
             }
         }
     }
@@ -131,14 +155,15 @@ private struct SkinCard: View {
     private var owned: Bool { game.owns(skin) }
     private var equipped: Bool { game.equippedSkin == skin.id }
     private var mythic: Bool { skin.tier == .mythic }
+    private var art: Bool { SkinPreviewCache.isArt(skin.id) }
 
     var body: some View {
         VStack(spacing: 0) {
             // Preview
             ZStack(alignment: .bottom) {
-                PondBackdrop(tier: skin.tier)
-                SkinSprite(skinID: skin.id, scale: 8)
-                    .padding(.bottom, 30)
+                PondBackdrop(tier: skin.tier, showDock: !art)
+                SkinSprite(skinID: skin.id, scale: 8, artScale: 2)
+                    .padding(.bottom, art ? 18 : 30)
                     .scaleEffect(bounce ? 1.12 : 1, anchor: .bottom)
                 SparkleBurst(trigger: sparkle, color: skin.tier.color)
                     .padding(.bottom, 60)
@@ -213,6 +238,7 @@ private struct SkinCard: View {
                 Spacer()
                 Button("Equip") {
                     withAnimation(.snappy) { game.equip(skin) }
+                    CharacterAudio.shared.play(.equip, skin: skin.id)
                     celebrate()
                 }
                 .buttonStyle(PillButtonStyle(fill: Theme.accent))
@@ -221,6 +247,7 @@ private struct SkinCard: View {
                 Spacer()
                 Button("Buy") {
                     withAnimation(.snappy) { game.buy(skin) }
+                    if game.owns(skin) { CharacterAudio.shared.play(.equip, skin: skin.id) }
                     celebrate()
                 }
                 .buttonStyle(PillButtonStyle(fill: Theme.gold))
@@ -355,6 +382,7 @@ private struct SkinDetail: View {
     @State private var sparkle = 0
 
     private var frames: [NSImage] { SkinPreviewCache.frames(skin.id) }
+    private var art: Bool { SkinPreviewCache.isArt(skin.id) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -378,9 +406,23 @@ private struct SkinDetail: View {
             }
 
             ZStack(alignment: .bottom) {
-                PondBackdrop(tier: skin.tier)
-                SkinSprite(skinID: skin.id, scale: 14)
-                    .padding(.bottom, 46)
+                if let splash = SkinPreviewCache.splash(skin.id) {
+                    Image(nsImage: splash)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
+                    // Live sprite in the corner so the splash still shows what you'll see in the notch.
+                    SkinSprite(skinID: skin.id, scale: 6, artScale: 1.5)
+                        .padding(8)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.black.opacity(0.35)))
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                } else {
+                    PondBackdrop(tier: skin.tier, showDock: !art)
+                    SkinSprite(skinID: skin.id, scale: 14, artScale: 3.5)
+                        .padding(.bottom, art ? 34 : 46)
+                }
                 SparkleBurst(trigger: sparkle, color: skin.tier.color).padding(.bottom, 110)
             }
             .frame(height: 290)
@@ -402,7 +444,7 @@ private struct SkinDetail: View {
                             Image(nsImage: img)
                                 .interpolation(.none)
                                 .resizable()
-                                .frame(width: img.size.width * 4, height: img.size.height * 4)
+                                .frame(width: img.size.width * (art ? 1.25 : 4), height: img.size.height * (art ? 1.25 : 4))
                                 .padding(6)
                                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.05)))
                         }
@@ -411,7 +453,15 @@ private struct SkinDetail: View {
                 .scrollIndicators(.never)
             }
 
-            HStack {
+            HStack(spacing: 10) {
+                Button {
+                    CharacterAudio.shared.play(.bigCatch, skin: skin.id)
+                    sparkle += 1
+                } label: {
+                    Text("▶︎ Preview Big Catch")
+                }
+                .buttonStyle(PillButtonStyle(fill: Color.white.opacity(0.85)))
+                .help("Hear this fisher's Big Catch celebration")
                 if game.equippedSkin == skin.id {
                     Label("Equipped", systemImage: "checkmark.circle.fill")
                         .font(Theme.label(13, .semibold)).foregroundStyle(Theme.accent)
@@ -419,12 +469,20 @@ private struct SkinDetail: View {
                 } else if game.owns(skin) {
                     Text("You own this skin.").font(Theme.label(12, .medium)).foregroundStyle(Theme.secondary)
                     Spacer()
-                    Button("Equip") { withAnimation(.snappy) { game.equip(skin) }; sparkle += 1 }
+                    Button("Equip") {
+                        withAnimation(.snappy) { game.equip(skin) }
+                        CharacterAudio.shared.play(.equip, skin: skin.id)
+                        sparkle += 1
+                    }
                         .buttonStyle(PillButtonStyle(fill: Theme.accent))
                 } else {
                     PriceTag(price: skin.price, affordable: game.canBuy(skin), shortfall: max(0, skin.price - game.gold))
                     Spacer()
-                    Button("Buy & Equip") { withAnimation(.snappy) { game.buy(skin) }; sparkle += 1 }
+                    Button("Buy & Equip") {
+                        withAnimation(.snappy) { game.buy(skin) }
+                        if game.owns(skin) { CharacterAudio.shared.play(.equip, skin: skin.id) }
+                        sparkle += 1
+                    }
                         .buttonStyle(PillButtonStyle(fill: Theme.gold))
                         .disabled(!game.canBuy(skin))
                 }
