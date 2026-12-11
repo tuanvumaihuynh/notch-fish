@@ -1,6 +1,6 @@
 import Foundation
 
-/// Fisher skins (cosmetic only). All characters are ORIGINAL troll designs — no third-party IP.
+/// Fisher skins (cosmetic only). `originals` are original designs; fan-art parodies live in FanSkins.swift (FanPack).
 struct Skin: Identifiable, Hashable {
     let id: String
     let name: String
@@ -14,7 +14,9 @@ struct Skin: Identifiable, Hashable {
 enum Skins {
     static let defaultID = "angler"
 
-    static let all: [Skin] = [
+    static let all: [Skin] = originals + (FanPack.enabled ? FanPack.skins : [])
+
+    static let originals: [Skin] = [
         .init(id: "angler", name: "Old Angler", tagline: "Straw hat. Infinite patience.", price: 0, tier: .common,
               artNotes: "The current default fisher: straw hat, red shirt, blue pants, calm."),
         .init(id: "uncle", name: "Shirtless Uncle", tagline: "Beer belly, plastic stool, zero worries.", price: 3_000, tier: .common,
