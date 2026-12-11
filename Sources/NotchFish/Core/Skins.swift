@@ -14,7 +14,8 @@ struct Skin: Identifiable, Hashable {
 enum Skins {
     static let defaultID = "angler"
 
-    static let all: [Skin] = originals + (FanPack.enabled ? FanPack.skins : [])
+    /// Only the free default angler + the Fan Pack (user decision: original troll pack removed).
+    static let all: [Skin] = originals.filter { $0.id == defaultID } + (FanPack.enabled ? FanPack.skins : [])
 
     static let originals: [Skin] = [
         .init(id: "angler", name: "Old Angler", tagline: "Straw hat. Infinite patience.", price: 0, tier: .common,
