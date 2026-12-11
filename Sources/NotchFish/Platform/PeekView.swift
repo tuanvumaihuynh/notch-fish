@@ -10,6 +10,7 @@ final class PeekState: ObservableObject {
 struct PeekView: View {
     @ObservedObject var game: Game
     @ObservedObject var state: PeekState
+    @ObservedObject private var focus = FocusTimer.shared
 
     var body: some View {
         VStack(spacing: 0) {
@@ -128,7 +129,9 @@ struct PeekView: View {
 
     @ViewBuilder private var footer: some View {
         HStack(spacing: 8) {
-            if let r = game.offlineReport {
+            if focus.isActive {
+                focusStatus
+            } else if let r = game.offlineReport {
                 Image(systemName: "moon.zzz.fill").foregroundStyle(Color(nsColor: NSColor(hex: 0xB46BFF)))
                 Text("While you were away \(String(format: "%.1f", r.hours))h · \(r.fish) fish · +\(r.gold)g")
                     .foregroundStyle(.white.opacity(0.75))
@@ -137,10 +140,36 @@ struct PeekView: View {
                 Text(statusText).foregroundStyle(.white.opacity(0.55))
             }
             Spacer()
-            Text("Click to open NotchFish")
+            Text(focus.isActive ? "Click to open NotchFish" : "Start a focus session from the app")
                 .foregroundStyle(.white.opacity(0.3))
         }
         .font(.system(size: 10.5, weight: .medium, design: .rounded))
+    }
+
+    private var focusColor: Color {
+        Color(nsColor: NSColor(hex: focus.mode.isBreak ? 0xA78BFA : 0x4FD1E8))
+    }
+
+    private var focusStatus: some View {
+        HStack(spacing: 7) {
+            Image(systemName: focus.mode.isBreak ? "cup.and.saucer.fill" : "timer")
+                .foregroundStyle(focusColor)
+            Text(focus.mode.title).foregroundStyle(.white.opacity(0.8))
+            Text(FocusTimer.format(focus.remaining))
+                .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(.white)
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.1))
+                Capsule().fill(focusColor)
+                    .frame(width: 70 * CGFloat(min(1, max(0, focus.progress))))
+            }
+            .frame(width: 70, height: 3)
+            if focus.paused {
+                Text("paused").foregroundStyle(.white.opacity(0.4))
+            } else if focus.mode == .focus {
+                Text("+\(Int(FocusTimer.gameBonus * 100))% gold").foregroundStyle(Color(nsColor: NSColor(hex: 0xFFC94D)))
+            }
+        }
     }
 
     private var statusText: String {

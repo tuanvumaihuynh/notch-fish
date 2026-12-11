@@ -30,9 +30,51 @@ struct SettingsView: View {
                         }
                     }
 
-                    group("Feedback") {
-                        row("Sounds", "Soft splashes and chimes on catches.", symbol: "speaker.wave.2.fill") {
+                    group("Sound") {
+                        row("Sound effects", "Soft splashes and chimes on catches.", symbol: "speaker.wave.2.fill") {
                             Toggle("", isOn: $settings.soundOn)
+                        }
+                        separator
+                        row("Effects volume", "\(Int(settings.sfxVolume * 100))%", symbol: "slider.horizontal.3") {
+                            Slider(value: $settings.sfxVolume, in: 0...1) { editing in
+                                if !editing { AudioHooks.previewSFX?() }
+                            }
+                            .frame(width: 180)
+                            .disabled(!settings.soundOn)
+                        }
+                        separator
+                        row("Soundscape", "Background ambience for focus sessions.", symbol: "music.note") {
+                            HStack(spacing: 8) {
+                                Picker("", selection: $settings.ambienceStyle) {
+                                    ForEach(AmbienceStyle.allCases) { s in
+                                        Label(s.title, systemImage: s.symbol).tag(s)
+                                    }
+                                }
+                                .pickerStyle(.menu)
+                                .frame(width: 140)
+                                Button {
+                                    AudioHooks.previewAmbience?(settings.ambienceStyle)
+                                } label: { Image(systemName: "play.fill") }
+                                .disabled(settings.ambienceStyle == .off)
+                                .help("Preview")
+                            }
+                            .controlSize(.small)
+                        }
+                        separator
+                        row("Soundscape volume", "\(Int(settings.ambienceVolume * 100))%", symbol: "speaker.wave.3.fill") {
+                            Slider(value: $settings.ambienceVolume, in: 0...1)
+                                .frame(width: 180)
+                                .disabled(settings.ambienceStyle == .off)
+                        }
+                        separator
+                        row("Soundscape outside focus", settings.ambienceAlways ? "Always playing." : "Only during focus sessions.",
+                            symbol: "infinity") {
+                            HStack(spacing: 10) {
+                                Button("Focus settings") { MainWindowController.shared.state.section = .focus }
+                                    .buttonStyle(.link)
+                                    .font(Theme.label(11.5, .medium))
+                                Toggle("", isOn: $settings.ambienceAlways)
+                            }
                         }
                         separator
                         row("Haptics", "A gentle tap on the trackpad for lucky bites.", symbol: "hand.tap.fill") {

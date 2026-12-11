@@ -23,6 +23,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupTimers()
         setupCamera()
         setupObservers()
+
+        // LEAD: wire — assign the audio hooks once Scene/Sound+Ambience exist:
+        //   AudioHooks.previewSFX = { Sound.shared.preview() }
+        //   AudioHooks.previewAmbience = { Ambience.shared.preview($0) }
+        //   AudioHooks.bootAmbience = { Ambience.shared.refresh() }
+        AudioHooks.bootAmbience?()
     }
 
     func applicationWillTerminate(_ notification: Notification) { game.save() }
@@ -43,6 +49,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let dt = min(0.25, now - self.lastTick)
             self.lastTick = now
             self.game.tick(dt)
+            let focus = FocusTimer.shared
+            focus.tick(dt)
+            if self.game.focusBonusActive != focus.isFocusing { self.game.focusBonusActive = focus.isFocusing }
         }
         RunLoop.main.add(tick, forMode: .common)
         tickTimer = tick
@@ -116,6 +125,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
 
         add(menu, "Open NotchFish", #selector(openMain))
+        menu.addItem(.separator())
+        let focus = FocusTimer.shared
+        if focus.isActive {
+            let info = NSMenuItem(title: "\(focus.mode.title) · \(FocusTimer.format(focus.remaining)) left\(focus.paused ? " (paused)" : "")",
+                                  action: nil, keyEquivalent: "")
+            info.isEnabled = false
+            menu.addItem(info)
+            add(menu, focus.paused ? "Resume Focus" : "Pause Focus", #selector(toggleFocusPause))
+            add(menu, focus.mode.isBreak ? "Skip Break" : "Finish Focus Early", #selector(skipFocus))
+            add(menu, "Stop Focus", #selector(stopFocus))
+        } else {
+            add(menu, "Start Focus (\(settings.focusMinutes)m)", #selector(startFocus))
+        }
+        menu.addItem(.separator())
         add(menu, game.userPaused ? "Resume Fishing" : "Pause Fishing", #selector(togglePause))
         if game.cameraPaused {
             let i = NSMenuItem(title: "Paused while camera is on", action: nil, keyEquivalent: "")
@@ -142,6 +165,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openMain() { MainWindowController.shared.show() }
     @objc private func togglePause() { game.togglePause() }
+    @objc private func startFocus() { FocusTimer.shared.startFocus() }
+    @objc private func toggleFocusPause() { FocusTimer.shared.togglePause() }
+    @objc private func skipFocus() { FocusTimer.shared.skip() }
+    @objc private func stopFocus() { FocusTimer.shared.stop() }
     @objc private func toggleStrip() { settings.showStrip.toggle() }
     #if DEBUG
     @objc private func debugGrant() { game.debugGrant() }

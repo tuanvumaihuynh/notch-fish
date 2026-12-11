@@ -80,7 +80,7 @@ struct MainView: View {
                 case .shop: ShopView(game: game)
                 case .dex: DexView(game: game)
                 case .settings: SettingsView(game: game)
-                case .focus: Text("Focus — TODO")
+                case .focus: FocusView(game: game)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -96,6 +96,7 @@ struct MainView: View {
 struct Sidebar: View {
     @ObservedObject var game: Game
     @ObservedObject var state: WindowState
+    @ObservedObject private var focus = FocusTimer.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -123,7 +124,9 @@ struct Sidebar: View {
 
             VStack(spacing: 3) {
                 ForEach(MainSection.allCases) { s in
-                    NavItem(section: s, selected: state.section == s) {
+                    NavItem(section: s, selected: state.section == s,
+                            badge: s == .focus && focus.isActive ? FocusTimer.format(focus.remaining) : nil,
+                            badgeColor: focus.mode.isBreak ? Color(hex: 0xA78BFA) : Theme.accent) {
                         withAnimation(.easeInOut(duration: 0.18)) { state.section = s }
                     }
                 }
@@ -170,6 +173,8 @@ struct Sidebar: View {
 private struct NavItem: View {
     let section: MainSection
     let selected: Bool
+    var badge: String? = nil
+    var badgeColor: Color = Theme.accent
     let action: () -> Void
     @State private var hovering = false
 
@@ -184,6 +189,16 @@ private struct NavItem: View {
                     .font(Theme.label(13, selected ? .semibold : .medium))
                     .foregroundStyle(selected ? .white : Color.white.opacity(0.78))
                 Spacer()
+                if let badge {
+                    Text(badge)
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(badgeColor)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(badgeColor.opacity(0.14)))
+                        .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
