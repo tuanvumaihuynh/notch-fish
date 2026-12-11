@@ -7,6 +7,15 @@ struct SettingsView: View {
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginError: String?
     @State private var confirmReset = false
+    @State private var autoUpdate = Updates.shared.automaticallyChecks
+
+    private var updateSubtitle: String {
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        if let d = Updates.shared.lastChecked {
+            return "Version \(v) · last checked \(d.formatted(.relative(presentation: .named)))"
+        }
+        return "Version \(v)"
+    }
 
     var body: some View {
         ZStack {
@@ -90,6 +99,18 @@ struct SettingsView: View {
                         row("Launch at login", loginError ?? "Start fishing when you log in.", symbol: "power",
                             subtitleColor: loginError == nil ? Theme.secondary : Color(hex: 0xFF8A80)) {
                             Toggle("", isOn: Binding(get: { launchAtLogin }, set: setLaunchAtLogin))
+                        }
+                        if Updates.shared.isEnabled {
+                            separator
+                            row("Check for updates automatically", updateSubtitle, symbol: "arrow.down.circle.fill") {
+                                HStack(spacing: 8) {
+                                    Button("Check Now") { Updates.shared.checkForUpdates() }
+                                        .buttonStyle(.bordered).controlSize(.small)
+                                    Toggle("", isOn: Binding(get: { autoUpdate }, set: {
+                                        Updates.shared.automaticallyChecks = $0; autoUpdate = $0
+                                    }))
+                                }
+                            }
                         }
                     }
 

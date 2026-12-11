@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if settings.showStrip { notch.show() }
 
         setupMainMenu()
+        Updates.shared.start()
         setupStatusItem()
         setupTimers()
         setupCamera()
@@ -209,6 +210,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(evItem)
         #endif
         menu.addItem(.separator())
+        if Updates.shared.isEnabled {
+            if let v = Updates.shared.available {
+                add(menu, "Update to \(v)…", #selector(checkUpdates))
+            } else {
+                add(menu, "Check for Updates…", #selector(checkUpdates))
+            }
+        }
         let quit = NSMenuItem(title: "Quit NotchFish", action: #selector(quit), keyEquivalent: "q")
         quit.target = self
         menu.addItem(quit)
@@ -238,6 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     #endif
     @objc private func quit() { NSApp.terminate(nil) }
+    @objc private func checkUpdates() { Updates.shared.checkForUpdates() }
     @objc private func pickDisplay(_ sender: NSMenuItem) {
         if let c = sender.representedObject as? String { settings.displayChoice = c }
     }
