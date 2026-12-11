@@ -282,7 +282,7 @@ struct AccountRow: View {
             }
             Text(music.ytBrowser.isEmpty
                  ? "Off: Mixes are YouTube's generic version, not your personal one."
-                 : "yt-dlp reads your YouTube cookies from this browser, only on this Mac. macOS may ask for Keychain access.")
+                 : "Used only to read playlists and Mixes, never to download songs. yt-dlp warns heavy use of an account can get it banned; a spare account is safer. macOS may ask for Keychain access.")
                 .font(Theme.label(10, .regular))
                 .foregroundStyle(Theme.tertiary)
                 .fixedSize(horizontal: false, vertical: true)

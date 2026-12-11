@@ -57,6 +57,7 @@ final class MusicPlayer: ObservableObject {
         ytBrowser = d.string(forKey: "music.ytBrowser") ?? ""
         ytdlpInstalled = YTDLP.binary() != nil
         refreshDownloads()
+        loadResume()
         AppSettings.shared.$ambienceVolume.sink { [weak self] v in
             self?.player?.volume = AudioHub.gain(v, curve: 1.3)
         }.store(in: &cancellables)
@@ -103,10 +104,12 @@ final class MusicPlayer: ObservableObject {
 
     func pause() {
         player?.pause()
+        saveResume()
     }
 
     /// Stop and forget the current item (style switched away).
     func stop() {
+        saveResume()
         active = nil
         resolveTask?.terminate(); resolveTask = nil
         teardown()
@@ -152,9 +155,15 @@ final class MusicPlayer: ObservableObject {
             status = st == .mine ? "Add songs to start." : "Paste a link to start."
             return
         }
+        // First play this session: continue the song we left off on.
+        if index[st] == nil, let r = resume[st], let j = q.firstIndex(where: { $0.id == r.trackID }) {
+            index[st] = j
+            pendingSeek = (r.trackID, r.position)
+        }
         let i = min(index[st] ?? 0, q.count - 1)
         index[st] = i
         let t = q[i]
+        if pendingSeek?.id != t.id { pendingSeek = nil }
         nowPlaying = t
         status = nil
         if t.isFile {
@@ -216,12 +225,63 @@ final class MusicPlayer: ObservableObject {
                 self.advance(+1)
             }
         }.store(in: &itemCancellables)
+        if let s = pendingSeek, s.id == nowPlaying?.id, s.position > 3 {
+            p.seek(to: CMTime(seconds: s.position, preferredTimescale: 600))
+        }
+        pendingSeek = nil
+        timeObserver = p.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 1), queue: .main) {
+            [weak self] _ in self?.saveResume()
+        }
+        timeOwner = p
         player = p
         p.play()
+    }
+    private var timeObserver: Any?
+    private weak var timeOwner: AVPlayer?
+
+    // MARK: Resume where we left off
+
+    private struct Resume: Codable { var trackID: UUID; var position: Double; var scope: String? }
+    private var resume: [AmbienceStyle: Resume] = [:]
+    private var pendingSeek: (id: UUID, position: Double)?
+
+    /// Remember the current song + position (per source) so the next launch continues from there.
+    func saveResume() {
+        guard let st = active, let t = nowPlaying, let p = player else { return }
+        let pos = CMTimeGetSeconds(p.currentTime())
+        resume[st] = Resume(trackID: t.id, position: pos.isFinite ? pos : 0,
+                            scope: st == .youtube ? Self.encode(ytScope) : nil)
+        var raw: [String: Resume] = [:]
+        for (k, v) in resume { raw[k.rawValue] = v }
+        d.set(try? JSONEncoder().encode(raw), forKey: "music.resume")
+    }
+
+    private func loadResume() {
+        guard let data = d.data(forKey: "music.resume"),
+              let raw = try? JSONDecoder().decode([String: Resume].self, from: data) else { return }
+        for (k, v) in raw { if let st = AmbienceStyle(rawValue: k) { resume[st] = v } }
+        if let s = resume[.youtube]?.scope { ytScope = Self.decode(s) }
+    }
+
+    private static func encode(_ s: Scope) -> String {
+        switch s {
+        case .all: return "all"
+        case .downloaded: return "downloaded"
+        case .singles: return "singles"
+        case .playlist(let g): return "pl:" + g
+        }
+    }
+    private static func decode(_ s: String) -> Scope {
+        switch s {
+        case "downloaded": return .downloaded
+        case "singles": return .singles
+        default: return s.hasPrefix("pl:") ? .playlist(String(s.dropFirst(3))) : .all
+        }
     }
     private var itemCancellables: Set<AnyCancellable> = []
 
     private func teardown() {
+        if let o = timeObserver { timeOwner?.removeTimeObserver(o); timeObserver = nil }
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         player = nil
@@ -513,7 +573,7 @@ enum YTDLP {
         var args = ["--flat-playlist", "--no-warnings", "--ignore-errors", "--playlist-end", isMix ? "50" : "2000",
                     "--print", "%(playlist_title|)s\t%(title)s\t%(webpage_url,url)s"]
         if !isPlaylist { args.append("--no-playlist") }
-        async(args + [link]) { r in
+        async(args + [link], useLogin: true) { r in
             let parsed: Result<[Track], Error> = r.flatMap { out in
                 let tracks = out.split(separator: "\n").compactMap { line -> Track? in
                     let parts = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
@@ -626,12 +686,15 @@ enum YTDLP {
     }
 
     @discardableResult
-    private static func async(_ args: [String], _ done: @escaping (Result<String, Error>) -> Void) -> Process? {
+    private static func async(_ args: [String], useLogin: Bool = false,
+                              _ done: @escaping (Result<String, Error>) -> Void) -> Process? {
         guard let exe = binary() else { done(.failure(Failure(message: "YouTube helper not installed."))); return nil }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: exe)
         // Opt-in: use the browser's YouTube login (personal Mixes, private / age-gated playlists).
-        let browser = UserDefaults.standard.string(forKey: "music.ytBrowser") ?? ""
+        // Only for reading playlists: song downloads never use the account (yt-dlp warns heavy
+        // logged-in downloading can get an account banned).
+        let browser = useLogin ? (UserDefaults.standard.string(forKey: "music.ytBrowser") ?? "") : ""
         p.arguments = browser.isEmpty ? args : ["--cookies-from-browser", browser] + args
         let out = Pipe(), err = Pipe()
         p.standardOutput = out

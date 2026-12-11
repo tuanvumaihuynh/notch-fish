@@ -38,7 +38,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         AudioHooks.bootAmbience?()
     }
 
-    func applicationWillTerminate(_ notification: Notification) { game.save(); ExitLog.write("willTerminate") }
+    func applicationWillTerminate(_ notification: Notification) {
+        game.save()
+        MusicPlayer.shared.saveResume()
+        ExitLog.write("willTerminate")
+    }
 
     /// Always allow quitting (Dock ▸ Quit, ⌘Q) — close any open sheet first so AppKit doesn't stall.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
