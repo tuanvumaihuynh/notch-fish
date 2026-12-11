@@ -86,6 +86,30 @@ final class FishScene: SKScene {
     private var lastPaused = false
     private var lastFPS = 0
 
+    // Fisher (skin) animation
+    private var skin: SkinFrames = SkinArt.frames(Skins.defaultID)
+    private var skinID = ""
+    private var fpx: CGFloat = 1.5               // fisher pixel scale (1.5pt = 3 device px on Retina)
+    private var dockTop: CGFloat = 11
+    private var fisherCenterX: CGFloat = 30
+    private var breathAcc: Double = 0
+    private var breathIndex = 0
+    private var blinkIn = Double.random(in: 2...6)
+    private var blinkHold: Double = 0
+    private var fidget: (frames: [SKTexture], i: Int, acc: Double)?
+    private var fidgetIn = Double.random(in: 6...14)
+    private var shakeT: Double = 1
+    private var shakeIn = Double.random(in: 15...30)
+
+    // Ambient life & music
+    private var fx: MusicFX!
+    private var critter: Critter!
+    private let jumper = SKSpriteNode(texture: FishArt.silhouette(.small, color: 0x9CC3E6))
+    private var jump: (t: Double, x: CGFloat, splashed: Bool)?
+    private var jumpIn = Double.random(in: 20...45)
+    private var music = MusicSnap()
+    private var waterlineBase: CGFloat = 0.7
+
     // MARK: Init
 
     init(size: CGSize, game: Game) {
@@ -96,6 +120,7 @@ final class FishScene: SKScene {
         anchorPoint = .zero
         isUserInteractionEnabled = false
         build()
+        applySkin(game.equippedSkin, animated: false)
         built = true
         layout()
         if let last = game.lastCatch { setSlot(last.species, animated: false) }
@@ -161,6 +186,11 @@ final class FishScene: SKScene {
         fisher.anchorPoint = CGPoint(x: 0.5, y: 0)
         fisher.zPosition = 6
         addChild(fisher)
+        jumper.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        jumper.zPosition = 2.8
+        jumper.alpha = 0.55
+        jumper.isHidden = true
+        addChild(jumper)
         rod.strokeColor = NSColor(hex: 0xB88B5A)
         rod.lineWidth = 1
         line.strokeColor = NSColor(white: 0.92, alpha: 0.5)
@@ -233,13 +263,16 @@ final class FishScene: SKScene {
         dimLabel.zPosition = 51
         dimLabel.isHidden = true
         addChild(dimLabel)
+
+        fx = MusicFX(parent: self)
+        critter = Critter(parent: self)
     }
 
     private func layout() {
         let W = size.width, H = size.height
         guard W > 0, H > 0 else { return }
         px = H >= 28 ? 2 : 1
-        waterY = (H * 0.34).rounded()
+        waterY = H >= 28 ? 9 : max(6, (H * 0.3).rounded())
         leftEnd = notchRange?.lowerBound ?? W * 0.36
         rightStart = notchRange?.upperBound ?? W * 0.64
 
@@ -261,11 +294,15 @@ final class FishScene: SKScene {
 
         // Left wing: dock + fisher; the bobber sits near the notch edge.
         let dockX = inset
-        let dockW: CGFloat = 30
-        dock.size = CGSize(width: dockW, height: 2)
+        dockTop = waterY + 2
+        // Fisher canvas scale: half-point steps (whole device pixels on Retina) so the head never clips.
+        let canvas = SkinArt.canvas
+        fpx = max(1, min(2, floor((H - dockTop) / canvas.height * 2) / 2))
+        let dockW: CGFloat = max(30, (canvas.width * fpx + 10).rounded())
+        dock.size = CGSize(width: dockW, height: 1)
         dock.position = CGPoint(x: dockX, y: waterY)
         dockEdge.size = CGSize(width: dockW, height: 1)
-        dockEdge.position = CGPoint(x: dockX, y: waterY + 2)
+        dockEdge.position = CGPoint(x: dockX, y: waterY + 1)
         postL.size = CGSize(width: 2, height: waterY)
         postL.position = CGPoint(x: dockX + 2, y: 0)
         postR.size = CGSize(width: 2, height: waterY)
@@ -274,12 +311,16 @@ final class FishScene: SKScene {
         lanternGlow.size = CGSize(width: 22, height: 22)
         lanternGlow.position = lantern.position
 
-        fisherX = dockX + 16
-        fisher.size = CGSize(width: 8 * px, height: 8 * px)
-        fisher.position = CGPoint(x: fisherX, y: waterY + 3)
-        hand = CGPoint(x: fisherX + 2.5 * px, y: waterY + 3 + 3.5 * px)
+        let fisherLeft = dockX + 4
+        fisherCenterX = (fisherLeft + canvas.width * fpx / 2).rounded()
+        fisherX = fisherCenterX
+        sizeFisher()
+        fisher.position = CGPoint(x: fisherCenterX, y: dockTop)
+        let rh = skin.rodHand
+        hand = CGPoint(x: fisherCenterX - canvas.width * fpx / 2 + (rh.x + 0.5) * fpx,
+                       y: dockTop + (rh.y + 0.5) * fpx)
         let reach = min(44, max(18, (leftEnd - hand.x) * 0.42))
-        rodTipRest = CGPoint(x: hand.x + reach, y: H - 3)
+        rodTipRest = CGPoint(x: hand.x + reach, y: max(hand.y + 3, H - 3))
         bobberRest = CGPoint(x: max(rodTipRest.x + 12, leftEnd - 14), y: waterY - 1)
         bobber.size = CGSize(width: 3 * px * 0.75, height: 4 * px * 0.75)
         bobberGlow.size = CGSize(width: 22, height: 22)
@@ -301,7 +342,9 @@ final class FishScene: SKScene {
 
         dim.size = CGSize(width: W, height: H)
         dimLabel.horizontalAlignmentMode = .left
-        dimLabel.position = CGPoint(x: fisherX + 8, y: H - 7)
+        dimLabel.position = CGPoint(x: fisherCenterX + canvas.width * fpx / 2 + 3, y: H - 7)
+        fx.layout(size: size, waterY: waterY, leftEdge: inset, rightStart: rightStart, slotX: slotCenter.x)
+        jumper.size = CGSize(width: 8 * px * 0.6, height: 4 * px * 0.6)
         if castT >= 1 { bobberPos = bobberRest }
         applyTimeOfDay(force: true)
     }
@@ -323,12 +366,14 @@ final class FishScene: SKScene {
 
     private func handle(_ e: GameEvent) {
         switch e {
-        case .skinChanged: break
+        case .skinChanged(let id):
+            applySkin(id, animated: true)
         case .cast:
             castT = 0
             slack = 3
             Sound.shared.play(.cast)
         case .bite(let s):
+            critter.scare()
             hooked.texture = FishArt.silhouette(s.shape, color: 0x06111D)
             if let t = hooked.texture { hooked.size = CGSize(width: t.size().width * px * 0.7, height: t.size().height * px * 0.7) }
             ripple(at: bobberRest, big: true)
@@ -362,6 +407,7 @@ final class FishScene: SKScene {
 
         nightCheck -= dt
         if nightCheck <= 0 { nightCheck = 30; applyTimeOfDay(force: false) }
+        music = MusicSnap.read()
 
         animateAmbient(CGFloat(dt))
         updateGold(dt)
@@ -393,8 +439,13 @@ final class FishScene: SKScene {
         } else {
             switch game.phase {
             case .waiting:
-                bobberPos = CGPoint(x: bobberRest.x, y: bobberRest.y + CGFloat(sin(time * 2.1)) * 0.7)
-                slack += (3 - slack) * CGFloat(min(1, dt * 3))
+                let bounce = CGFloat(music.pulse * fx.lofiMix) * 1.3
+                bobberPos = CGPoint(x: bobberRest.x + CGFloat(sin(time * 0.6)) * 0.4,
+                                    y: bobberRest.y + CGFloat(sin(time * 2.1)) * 0.7 + bounce)
+                tipOffset = CGVector(dx: CGFloat(sin(time * 0.9)) * 1.0,
+                                     dy: CGFloat(sin(time * 1.3 + 1)) * 0.7 - bounce * 0.6)
+                let slackTarget = 3 + CGFloat(sin(time * 0.7)) * 0.9
+                slack += (slackTarget - slack) * CGFloat(min(1, dt * 3))
                 rippleAcc += dt
                 if rippleAcc > 6 { rippleAcc = Double.random(in: 0...2); ripple(at: bobberRest, big: false) }
             case .hooking(_, let remaining, let total):
@@ -437,13 +488,20 @@ final class FishScene: SKScene {
         }
         if game.phaseKind != .hooking && game.phaseKind != .lucky { hooked.alpha *= 0.8 }
 
-        let tex = FishArt.fisher(pulling: pulling || flight != nil)
-        if fisher.texture !== tex { fisher.texture = tex }
+        updateFisher(dt, pulling: pulling || flight != nil)
         bobber.position = bobberPos
         bobberGlow.position = bobberPos
         let tip = CGPoint(x: rodTipRest.x + tipOffset.dx, y: rodTipRest.y + tipOffset.dy)
         drawRod(tip: tip, bend: -tipOffset.dy)
         drawLine(from: tip, to: CGPoint(x: bobberPos.x, y: bobberPos.y + 2))
+
+        let calm = game.phaseKind == .waiting && castT >= 1 && flight == nil && hop == nil && !game.isPaused
+        critter.update(dt: dt, time: time, tip: tip, night: lastNight ?? false, canLand: calm, sceneSize: size)
+        let canvas = SkinArt.canvas
+        let head = CGPoint(x: fisherCenterX + canvas.width * fpx * 0.4,
+                           y: min(size.height - 6, dockTop + canvas.height * fpx - 7))
+        fx.update(dt: dt, time: time, music: music, head: head)
+        updateJump(dt, calm: calm)
 
         updateHop(dt)
         updateFlight(dt)
@@ -460,7 +518,7 @@ final class FishScene: SKScene {
             g.position.x -= 2.5 * dt
             if g.position.x < -3 { g.position.x += W + 6 }
             let a = max(0, sin(time * 0.8 + Double(i) * 1.9))
-            g.alpha = CGFloat(0.06 + 0.4 * a * a)
+            g.alpha = CGFloat(0.06 + 0.4 * a * a + 0.35 * music.pulse * fx.lofiMix)
         }
         for s in shadows {
             s.node.position.x += s.speed * dt
@@ -471,11 +529,19 @@ final class FishScene: SKScene {
         for (i, s) in stars.enumerated() where !s.isHidden {
             s.alpha = CGFloat(0.25 + 0.55 * max(0, sin(time * (0.6 + Double(i) * 0.13) + Double(i))))
         }
-        for (i, f) in fireflies.enumerated() where !f.isHidden {
+        waterline.alpha = waterlineBase + CGFloat(0.25 * music.pulse * fx.lofiMix)
+        let night = lastNight ?? false
+        let pond = fx.pondMix
+        for (i, f) in fireflies.enumerated() {
+            let visible = night || pond > 0.01
+            if f.isHidden == visible { f.isHidden = !visible }
+            guard visible else { continue }
             let t = time * (0.35 + Double(i) * 0.07) + Double(i) * 2.1
             f.position = CGPoint(x: inset + 44 + CGFloat(i) * 16 + CGFloat(sin(t)) * 10,
                                  y: waterY + 5 + CGFloat(sin(t * 1.7)) * 3 + CGFloat(i))
-            f.alpha = CGFloat(0.15 + 0.55 * max(0, sin(t * 2.3)))
+            let free = night ? 0.15 + 0.55 * max(0, sin(t * 2.3)) : 0
+            let synced = 0.1 + 0.85 * fx.fireflySync(i, beat: music.beat)
+            f.alpha = CGFloat(free * (1 - pond) + synced * pond)
         }
         if !lanternGlow.isHidden {
             lanternGlow.alpha = 0.28 + 0.06 * CGFloat(sin(time * 3.1)) + 0.03 * CGFloat(sin(time * 7.3))
@@ -489,9 +555,9 @@ final class FishScene: SKScene {
         water.texture = night ? FishArt.vGradient(top: 0x123153, bottom: 0x040A14)
                               : FishArt.vGradient(top: 0x2A6E9E, bottom: 0x0A2238)
         waterline.color = night ? NSColor(hex: 0x6FA3D0) : NSColor(hex: 0xA6D8FF)
-        waterline.alpha = night ? 0.55 : 0.7
+        waterlineBase = night ? 0.55 : 0.7
+        waterline.alpha = waterlineBase
         for s in stars { s.isHidden = !night }
-        for f in fireflies { f.isHidden = !night }
         lantern.isHidden = !night
         lanternGlow.isHidden = !night
         for s in shadows { s.node.alpha = night ? 0.16 : 0.22 }
@@ -751,11 +817,130 @@ final class FishScene: SKScene {
     private func tuneFrameRate() {
         let busy = castT < 1 || flight != nil || hop != nil || !live.isEmpty
             || game.phaseKind == .hooking || game.phaseKind == .lucky
-        let fps = busy ? 60 : 20
+        let lively = fx.rainMix > 0.05 || fx.lofiMix > 0.05 || critter.isFlying || jump != nil
+            || shakeT < 1 || fidget != nil
+        let fps = busy ? 60 : (lively ? 30 : 20)
         if fps != lastFPS, let v = view {
             lastFPS = fps
             v.preferredFramesPerSecond = fps
         }
+    }
+
+    // MARK: Fisher skin & idle life
+
+    private func applySkin(_ id: String, animated: Bool) {
+        let resolved = Skins.byID[id] != nil ? id : Skins.defaultID
+        skinID = resolved
+        skin = SkinArt.frames(resolved)
+        breathIndex = 0
+        fidget = nil
+        fisher.texture = skin.idle.first ?? skin.blink
+        if built { layout() } else { sizeFisher() }
+        guard animated else { return }
+        let c = CGPoint(x: fisherCenterX, y: dockTop + SkinArt.canvas.height * fpx * 0.45)
+        burst(at: c, color: NSColor(white: 0.85, alpha: 1), count: 18, speed: 16)
+        burst(at: c, color: NSColor(hex: 0xFFE08A), count: 8, speed: 24)
+        fisher.removeAction(forKey: "swap")
+        fisher.setScale(0.5)
+        fisher.run(.sequence([.scale(to: 1.12, duration: 0.14), .scale(to: 1, duration: 0.12)]), withKey: "swap")
+        Sound.shared.play(.click)
+    }
+
+    private func sizeFisher() {
+        guard let t = fisher.texture else { return }
+        let s = t.size()
+        let target = CGSize(width: s.width * fpx, height: s.height * fpx)
+        if fisher.size != target { fisher.size = target }
+    }
+
+    /// Breathing, blinks, fidgets, beat nods and the occasional rain shake.
+    private func updateFisher(_ dt: Double, pulling: Bool) {
+        let calm = !pulling && castT >= 1 && game.phaseKind == .waiting && !game.isPaused
+
+        breathAcc += dt
+        if breathAcc >= 0.8 { breathAcc = 0; breathIndex = (breathIndex + 1) % max(1, skin.idle.count) }
+
+        if blinkHold > 0 { blinkHold -= dt } else {
+            blinkIn -= dt
+            if blinkIn <= 0 { blinkHold = 0.13; blinkIn = Double.random(in: 2...6) }
+        }
+
+        if !calm { fidget = nil }
+        if var f = fidget {
+            f.acc += dt
+            if f.acc >= 0.16 { f.acc = 0; f.i += 1 }
+            fidget = f.i < f.frames.count ? f : nil
+        } else if calm, let pick = skin.fidgets.filter({ !$0.isEmpty }).randomElement() {
+            fidgetIn -= dt
+            if fidgetIn <= 0 {
+                fidgetIn = fx.lofiMix > 0.5 ? Double.random(in: 12...28) : Double.random(in: 8...20)
+                fidget = (pick, 0, 0)
+            }
+        }
+
+        if calm && fx.rainMix > 0.5 && fidget == nil {
+            shakeIn -= dt
+            if shakeIn <= 0 {
+                shakeIn = Double.random(in: 20...40)
+                shakeT = 0
+                let top = CGPoint(x: fisherCenterX, y: dockTop + SkinArt.canvas.height * fpx - 4)
+                for _ in 0..<6 {
+                    emit(at: CGPoint(x: top.x + CGFloat.random(in: -5...5), y: top.y),
+                         v: CGVector(dx: CGFloat.random(in: -14...14), dy: CGFloat.random(in: 4...12)),
+                         color: NSColor(hex: 0xB9D6F2), life: 0.5, gravity: 40)
+                }
+            }
+        }
+        if shakeT < 1 { shakeT = min(1, shakeT + dt / 0.45) }
+
+        let nodding = !pulling && fidget == nil && fx.lofiMix > 0.3 && music.playing
+            && music.phase < 0.2 && music.pulse > 0.2
+        let tex: SKTexture
+        if pulling { tex = skin.pull }
+        else if let f = fidget { tex = f.frames[f.i] }
+        else if nodding { tex = skin.nod }
+        else if blinkHold > 0 { tex = skin.blink }
+        else if skin.idle.isEmpty { tex = skin.blink }
+        else { tex = skin.idle[breathIndex % skin.idle.count] }
+        if fisher.texture !== tex { fisher.texture = tex; sizeFisher() }
+
+        let shakeX: CGFloat = shakeT < 1 ? (Int(shakeT * 12) % 2 == 0 ? 0.5 : -0.5) : 0
+        let bob: CGFloat = nodding ? -0.5 : 0
+        fisher.position = CGPoint(x: fisherCenterX + shakeX, y: dockTop + bob)
+    }
+
+    /// A fish leaps far from the line now and then.
+    private func updateJump(_ dt: Double, calm: Bool) {
+        if var j = jump {
+            j.t = min(1, j.t + dt / 0.75)
+            let k = CGFloat(j.t)
+            jumper.position = CGPoint(x: j.x + 9 * k, y: waterY - 2 + 8 * sin(.pi * k))
+            jumper.zRotation = 0.7 - 1.4 * k
+            if !j.splashed && k > 0.05 {
+                j.splashed = true
+                splash(at: CGPoint(x: j.x, y: waterY - 1), count: 3, color: NSColor(hex: 0xBFE3FF))
+            }
+            if j.t >= 1 {
+                jumper.isHidden = true
+                let p = CGPoint(x: j.x + 9, y: waterY - 1)
+                splash(at: p, count: 4, color: NSColor(hex: 0xBFE3FF))
+                ripple(at: p, big: false)
+                jump = nil
+            } else {
+                jump = j
+            }
+            return
+        }
+        guard calm else { return }
+        jumpIn -= dt
+        guard jumpIn <= 0 else { return }
+        jumpIn = Double.random(in: 25...60)
+        var ranges: [ClosedRange<CGFloat>] = []
+        if slotCenter.x - 34 > rightStart + 14 { ranges.append((rightStart + 14)...(slotCenter.x - 34)) }
+        if leftEnd - 26 > rodTipRest.x + 10 { ranges.append((rodTipRest.x + 10)...(leftEnd - 26)) }
+        guard let r = ranges.randomElement() else { return }
+        jumper.isHidden = false
+        jump = (0, CGFloat.random(in: r), false)
     }
 
     // MARK: Math
