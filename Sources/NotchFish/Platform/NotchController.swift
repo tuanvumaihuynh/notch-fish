@@ -94,6 +94,7 @@ final class NotchController {
     private let skView = PassthroughSKView()
     private let peek: PassthroughHostingView<PeekRoot>
     private let peekState = PeekState()
+    private let rim = RimEffects()
 
     // Geometry (panel coordinates, y-up)
     private var stripHeight: CGFloat = 32
@@ -101,12 +102,15 @@ final class NotchController {
     private var hasNotch = false
     private var collapsedShape = IslandShape(width: 420, height: 32, bottomRadius: 10, ear: 6)
     private var expandedShape = IslandShape(width: 560, height: 150, bottomRadius: 24, ear: 10)
+    private var celebrateShape = IslandShape(width: 660, height: 204, bottomRadius: 30, ear: 12)
     private var cx: CGFloat = 0
     private var top: CGFloat = 0
 
     static let wingCollapsed: CGFloat = 120
     static let wingExpanded: CGFloat = 190
     static let peekHeight: CGFloat = 118
+    static let wingCelebrate: CGFloat = 235
+    static let celebrateHeight: CGFloat = 172
     static let sideMargin: CGFloat = 32        // room for the glow
     static let bottomMargin: CGFloat = 28
 
@@ -119,6 +123,16 @@ final class NotchController {
     private var shownOffline = false
     private var monitors: [Any] = []
     private var cancellables: Set<AnyCancellable> = []
+
+    // Big Catch
+    private var celebration: BigCatchView?
+    private var celebrating = false             // true from start until the island has left the celebrate shape
+    private var celebrationQueue: [CatchResult] = []
+    private var celebrateWork: DispatchWorkItem?
+    static let celebrateHold: Double = 3.6
+
+    private var morphLayers: [CAShapeLayer] { [islandLayer, rimLayer, maskLayer] + rim.shapeLayers }
+    private var currentShape: IslandShape { celebrating ? celebrateShape : expanded ? expandedShape : collapsedShape }
 
     init(game: Game) {
         self.game = game
@@ -139,6 +153,7 @@ final class NotchController {
         rimLayer.shadowRadius = 10
         rimLayer.shadowOpacity = 0.9
         rimLayer.shadowOffset = .zero
+        background.layer?.addSublayer(rim.container)
         background.layer?.addSublayer(rimLayer)
         background.layer?.addSublayer(islandLayer)
         root.addSubview(background)
@@ -169,6 +184,25 @@ final class NotchController {
         game.$phaseKind.removeDuplicates().receive(on: RunLoop.main)
             .sink { [weak self] kind in self?.setLuckyGlow(kind == .lucky) }
             .store(in: &cancellables)
+
+        rim.setSkin(game.equippedSkin)
+        rim.setEvent(game.activeEvent)
+        game.on { [weak self] event in
+            if Thread.isMainThread { self?.handle(event) }
+            else { DispatchQueue.main.async { self?.handle(event) } }
+        }
+    }
+
+    private func handle(_ event: GameEvent) {
+        switch event {
+        case .bigCatch(let r): enqueueBigCatch(r)
+        case .skinChanged(let id): rim.setSkin(id)
+        case .worldEventStarted(let e): rim.setEvent(e)
+        case .worldEventEnded(let e, let tapped):
+            if tapped && visible { rim.flash(NSColor(hex: RimEffects.tint(e)), strength: 0.9) }
+            rim.setEvent(nil)
+        default: break
+        }
     }
 
     deinit {
@@ -182,11 +216,14 @@ final class NotchController {
         if skView.superview == nil { content.addSubview(skView, positioned: .below, relativeTo: peek) }
         skView.isPaused = false
         panel.orderFrontRegardless()
+        rim.setActive(true)
     }
 
     func hide() {
         visible = false
+        cancelCelebration()
         setExpanded(false, animated: false)
+        rim.setActive(false)
         panel.ignoresMouseEvents = true
         panel.orderOut(nil)
         skView.isPaused = true   // no rendering while the strip is hidden
@@ -217,16 +254,19 @@ final class NotchController {
                                          bottomRadius: 10, ear: 6)
             expandedShape = IslandShape(width: notchWidth + 2 * Self.wingExpanded,
                                         height: stripHeight + Self.peekHeight, bottomRadius: 24, ear: 10)
+            celebrateShape = IslandShape(width: notchWidth + 2 * Self.wingCelebrate,
+                                         height: stripHeight + Self.celebrateHeight, bottomRadius: 30, ear: 12)
         } else {
             hasNotch = false
             notchWidth = 0
             stripHeight = menuBar > 0 ? min(menuBar, 40) : 24
             collapsedShape = IslandShape(width: 420, height: stripHeight, bottomRadius: stripHeight / 2, ear: 5)
             expandedShape = IslandShape(width: 560, height: stripHeight + Self.peekHeight, bottomRadius: 24, ear: 10)
+            celebrateShape = IslandShape(width: 660, height: stripHeight + Self.celebrateHeight, bottomRadius: 30, ear: 12)
         }
 
-        let w = expandedShape.width + 2 * Self.sideMargin
-        let h = expandedShape.height + Self.bottomMargin
+        let w = max(expandedShape.width, celebrateShape.width) + 2 * Self.sideMargin
+        let h = max(expandedShape.height, celebrateShape.height) + Self.bottomMargin
         panel.setFrame(NSRect(x: notchCenter - w / 2, y: full.maxY - h, width: w, height: h), display: false)
         root.frame = NSRect(x: 0, y: 0, width: w, height: h)
         background.frame = root.bounds
@@ -243,15 +283,23 @@ final class NotchController {
         // Peek: fixed size for the expanded layout, below the strip.
         peek.frame = peekFrame(offset: 0)
 
-        let shape = expanded ? expandedShape : collapsedShape
+        let shape = currentShape
+        let path = shape.path(cx: cx, top: top)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for layer in [islandLayer, rimLayer, maskLayer] {
             layer.removeAnimation(forKey: "morph")
             layer.frame = root.bounds
-            layer.path = shape.path(cx: cx, top: top)
+            layer.path = path
         }
         CATransaction.commit()
+        rim.layout(bounds: root.bounds, path: path, cx: cx, top: top, ear: shape.ear)
+        celebration?.frame = celebrateFrame
+    }
+
+    private var celebrateFrame: NSRect {
+        let w = celebrateShape.width
+        return NSRect(x: cx - w / 2, y: top - celebrateShape.height, width: w, height: celebrateShape.height - stripHeight)
     }
 
     private func peekFrame(offset: CGFloat) -> NSRect {
@@ -262,7 +310,7 @@ final class NotchController {
     // MARK: Expand / collapse
 
     func setExpanded(_ value: Bool, animated: Bool = true) {
-        guard value != expanded else { return }
+        guard value != expanded, !celebrating else { return }
         expanded = value
         let shape = value ? expandedShape : collapsedShape
         let path = shape.path(cx: cx, top: top)
@@ -270,10 +318,10 @@ final class NotchController {
         let gen = peekGeneration
 
         if animated {
-            for layer in [islandLayer, rimLayer, maskLayer] { morph(layer, to: path, opening: value) }
+            for layer in morphLayers { morph(layer, to: path, opening: value) }
         } else {
             CATransaction.begin(); CATransaction.setDisableActions(true)
-            for layer in [islandLayer, rimLayer, maskLayer] { layer.removeAnimation(forKey: "morph"); layer.path = path }
+            for layer in morphLayers { layer.removeAnimation(forKey: "morph"); layer.path = path }
             CATransaction.commit()
         }
 
@@ -310,14 +358,14 @@ final class NotchController {
     }
 
     /// Spring the shape from wherever it currently is (presentation value) to the target.
-    private func morph(_ layer: CAShapeLayer, to path: CGPath, opening: Bool) {
+    private func morph(_ layer: CAShapeLayer, to path: CGPath, opening: Bool, burst: Bool = false) {
         let from = layer.presentation()?.path ?? layer.path
         let a = CASpringAnimation(keyPath: "path")
         a.fromValue = from
         a.toValue = path
         a.mass = 1
-        a.stiffness = opening ? 290 : 340
-        a.damping = opening ? 19 : 26          // a touch of bounce on open, crisp on close
+        a.stiffness = burst ? 260 : opening ? 290 : 340
+        a.damping = burst ? 12 : opening ? 19 : 26   // Big Catch overshoots; peek has a touch of bounce; close is crisp
         a.initialVelocity = 0
         a.duration = a.settlingDuration
         a.timingFunction = CAMediaTimingFunction(name: .linear)
@@ -331,6 +379,7 @@ final class NotchController {
     // MARK: Lucky glow
 
     private func setLuckyGlow(_ on: Bool) {
+        rim.setLucky(on)
         rimLayer.removeAnimation(forKey: "breathe")
         if on {
             let a = CABasicAnimation(keyPath: "opacity")
@@ -365,8 +414,9 @@ final class NotchController {
     }
 
     /// Island rect for the current state, in screen coordinates (slightly padded, reaching the screen top).
-    private var hitRectOnScreen: CGRect {
-        let shape = expanded ? expandedShape : collapsedShape
+    private var hitRectOnScreen: CGRect { hitRectOnScreen(for: currentShape) }
+
+    private func hitRectOnScreen(for shape: IslandShape) -> CGRect {
         var r = shape.rect(cx: cx, top: top).insetBy(dx: -2, dy: 0)
         r.size.height += 2
         r.origin.x += panel.frame.minX
@@ -383,8 +433,9 @@ final class NotchController {
         if !inside { suppressUntilExit = false }
         hoverWork?.cancel()
         if inside && suppressUntilExit { return }
+        if celebrating { return }   // the celebration decides what happens when it ends
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.hovering == inside else { return }
+            guard let self, self.hovering == inside, !self.celebrating else { return }
             self.setExpanded(inside)
         }
         hoverWork = work
@@ -392,13 +443,162 @@ final class NotchController {
     }
 
     private func click(at p: NSPoint) {
-        let shape = expanded ? expandedShape : collapsedShape
+        let shape = currentShape
         guard shape.path(cx: cx, top: top).contains(p) || shape.rect(cx: cx, top: top).contains(p) else { return }
         hoverWork?.cancel()
-        if !game.claimLucky() {
+        if game.claimLucky() {
+        } else if game.tapEvent() {
+        } else {
             MainWindowController.shared.show()
         }
         suppressUntilExit = true
-        setExpanded(false)
+        if celebrating { endCelebration(skipQueue: true, toPeek: false) } else { setExpanded(false) }
     }
+
+    // MARK: Big Catch
+
+    private func enqueueBigCatch(_ r: CatchResult) {
+        guard visible else { return }
+        if celebrating {
+            celebrationQueue.append(r)
+            if celebrationQueue.count > 3 { celebrationQueue.removeFirst() }
+            return
+        }
+        startCelebration(r)
+    }
+
+    private func startCelebration(_ r: CatchResult) {
+        hoverWork?.cancel()
+        let wasCelebrating = celebrating
+        celebrating = true
+
+        // Drop the peek card instantly; the celebration takes the whole island.
+        if expanded {
+            expanded = false
+            peekGeneration += 1
+            peek.alphaValue = 0
+            peekState.visible = false
+        }
+        if !wasCelebrating {
+            let path = celebrateShape.path(cx: cx, top: top)
+            for layer in morphLayers { morph(layer, to: path, opening: true, burst: true) }
+        }
+
+        let v = BigCatchView(frame: celebrateFrame)
+        content.addSubview(v)
+        v.play(r, skinID: game.equippedSkin)
+        celebration = v
+
+        let rarity = r.species.rarity
+        rim.flash(r.lucky && rarity < .epic ? NSColor(hex: 0xFFC94D) : rarity.nsColor)
+        CharacterAudio.shared.play(.bigCatch, skin: game.equippedSkin)
+
+        celebrateWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.endCelebration(skipQueue: false, toPeek: true) }
+        celebrateWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.celebrateHold, execute: work)
+    }
+
+    /// Ends the current celebration: plays the next queued one, or springs back to the peek (cursor inside)
+    /// or the collapsed strip.
+    private func endCelebration(skipQueue: Bool, toPeek: Bool) {
+        guard celebrating else { return }
+        celebrateWork?.cancel()
+        celebration?.dismiss {}
+        celebration = nil
+        if skipQueue { celebrationQueue.removeAll() }
+
+        if let next = celebrationQueue.first {
+            celebrationQueue.removeFirst()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.celebrating, self.visible else { return }
+                self.startCelebration(next)
+            }
+            celebrateWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+            return
+        }
+
+        celebrating = false
+        let inside = hitRectOnScreen(for: expandedShape).contains(NSEvent.mouseLocation)
+        hovering = inside
+        panel.ignoresMouseEvents = !inside
+        if toPeek && inside && !suppressUntilExit {
+            setExpanded(true)
+        } else {
+            let path = collapsedShape.path(cx: cx, top: top)
+            for layer in morphLayers { morph(layer, to: path, opening: false) }
+        }
+    }
+
+    private func cancelCelebration() {
+        celebrateWork?.cancel()
+        celebrationQueue.removeAll()
+        celebration?.removeFromSuperview()
+        celebration = nil
+        if celebrating {
+            celebrating = false
+            let path = collapsedShape.path(cx: cx, top: top)
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            for layer in morphLayers { layer.removeAnimation(forKey: "morph"); layer.path = path }
+            CATransaction.commit()
+        }
+    }
+
+    // MARK: Debug snapshots
+
+    #if DEBUG
+    /// Renders the rim / Big Catch states offscreen (CALayer.render: model values only, so emitters and 3-D
+    /// transforms are approximated by `BigCatchView.debugFreeze`). Used by `NOTCHFISH_RENDER_FX=<dir>`.
+    func debugRender(to dir: URL) {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        rim.setActive(true)
+        func setShape(_ shape: IslandShape) {
+            let path = shape.path(cx: cx, top: top)
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            for l in morphLayers { l.removeAllAnimations(); l.path = path }
+            CATransaction.commit()
+        }
+        func snap(_ name: String) {
+            CATransaction.flush()
+            let b = root.bounds, k: CGFloat = 2
+            guard let ctx = CGContext(data: nil, width: Int(b.width * k), height: Int(b.height * k), bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+            ctx.scaleBy(x: k, y: k)
+            // Fake desktop + menu bar so the glow has something to sit on.
+            ctx.setFillColor(NSColor(hex: 0x3B5A78).cgColor); ctx.fill(b)
+            ctx.setFillColor(NSColor(hex: 0xD9DDE3, alpha: 0.85).cgColor)
+            ctx.fill(CGRect(x: 0, y: b.maxY - stripHeight, width: b.width, height: stripHeight))
+            root.layer?.render(in: ctx)
+            guard let img = ctx.makeImage() else { return }
+            let rep = NSBitmapImageRep(cgImage: img)
+            try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent(name + ".png"))
+        }
+
+        setShape(collapsedShape)
+        rim.setSkin(Skins.defaultID); snap("rim_default")
+        rim.setSkin("fan_suneo"); snap("rim_rare")
+        rim.setSkin("fan_bombardiro"); snap("rim_legendary")
+        rim.setSkin("fan_doraemon"); snap("rim_mythic")
+        rim.setSkin(Skins.defaultID)
+        rim.setLucky(true); snap("lucky_marquee"); rim.setLucky(false)
+        rim.setEvent(.goldenHour); snap("event_goldenhour"); rim.setEvent(nil)
+
+        celebrating = true
+        setShape(celebrateShape)
+        for (skin, rarity) in [("fan_nobita", Rarity.epic), ("fan_doraemon", .mythic), ("angler", .legendary)] {
+            guard let sp = Catalog.species.first(where: { $0.rarity == rarity }) else { continue }
+            let r = CatchResult(speciesID: sp.id, weightKg: 3, gold: 100, lucky: false, isNew: true, date: Date())
+            rim.setSkin(skin)
+            let v = BigCatchView(frame: celebrateFrame)
+            content.addSubview(v)
+            v.play(r, skinID: skin, animated: false)
+            v.debugFreeze()
+            snap("bigcatch_\(skin)")
+            v.removeFromSuperview()
+        }
+        celebrating = false
+    }
+    #endif
 }

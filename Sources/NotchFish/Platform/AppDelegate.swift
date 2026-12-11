@@ -14,6 +14,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         MainWindowController.shared.game = game
+        #if DEBUG
+        if let dir = ProcessInfo.processInfo.environment["NOTCHFISH_RENDER_FX"] {
+            NotchController(game: game).debugRender(to: URL(fileURLWithPath: dir))
+            exit(0)
+        }
+        #endif
         game.applyOffline()
 
         notch = NotchController(game: game)
@@ -148,6 +154,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         add(menu, "DEBUG: Grant 50,000g", #selector(debugGrant))
         add(menu, "DEBUG: Bite Now", #selector(debugBite))
+        add(menu, "DEBUG: Big Catch Now", #selector(debugBigCatch))
+        let evItem = NSMenuItem(title: "DEBUG: Event", action: nil, keyEquivalent: "")
+        let evMenu = NSMenu()
+        for e in WorldEvent.allCases {
+            let i = NSMenuItem(title: e.rawValue, action: #selector(debugEvent(_:)), keyEquivalent: "")
+            i.target = self
+            i.representedObject = e.rawValue
+            evMenu.addItem(i)
+        }
+        evItem.submenu = evMenu
+        menu.addItem(evItem)
         #endif
         menu.addItem(.separator())
         let quit = NSMenuItem(title: "Quit NotchFish", action: #selector(quit), keyEquivalent: "q")
@@ -172,6 +189,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     #if DEBUG
     @objc private func debugGrant() { game.debugGrant() }
     @objc private func debugBite() { game.debugBiteNow() }
+    @objc private func debugBigCatch() { game.debugBigCatch() }
+    @objc private func debugEvent(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let e = WorldEvent(rawValue: raw) else { return }
+        game.debugEvent(e)
+    }
     #endif
     @objc private func quit() { NSApp.terminate(nil) }
 }
