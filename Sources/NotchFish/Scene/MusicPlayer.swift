@@ -8,6 +8,8 @@ struct Track: Codable, Identifiable, Hashable {
     var title: String
     /// File path (My Music) or web URL (YouTube).
     var source: String
+    /// YouTube playlist this song came from (nil = added as a single video).
+    var group: String? = nil
     var isFile: Bool { !source.hasPrefix("http") }
 }
 
@@ -58,7 +60,27 @@ final class MusicPlayer: ObservableObject {
         watchOtherPlayers()
     }
 
-    func queue(_ style: AmbienceStyle) -> [Track] { style == .mine ? files : links }
+    /// What the YouTube source plays: everything, one playlist, singles, or only downloaded songs.
+    enum Scope: Hashable { case all, downloaded, singles, playlist(String) }
+    @Published private(set) var ytScope: Scope = .all
+
+    func queue(_ style: AmbienceStyle) -> [Track] { style == .mine ? files : tracks(in: ytScope) }
+
+    func tracks(in scope: Scope) -> [Track] {
+        switch scope {
+        case .all: return links
+        case .downloaded: return links.filter { isDownloaded($0) }
+        case .singles: return links.filter { $0.group == nil }
+        case .playlist(let g): return links.filter { $0.group == g }
+        }
+    }
+
+    /// Playlist names in the order they were added.
+    var groups: [String] {
+        var seen = Set<String>(), out: [String] = []
+        for t in links { if let g = t.group, seen.insert(g).inserted { out.append(g) } }
+        return out
+    }
 
     /// Seconds into the current song (drives the strip's beat visuals).
     var position: Double { player.map { CMTimeGetSeconds($0.currentTime()) }.flatMap { $0.isFinite ? $0 : nil } ?? 0 }
@@ -91,8 +113,15 @@ final class MusicPlayer: ObservableObject {
     func next() { advance(+1) }
     func previous() { advance(-1) }
 
+    /// Play a YouTube song with `scope` as the queue (next/previous stay inside it).
+    func play(_ track: Track, scope: Scope) {
+        ytScope = scope
+        play(track, in: .youtube)
+    }
+
     /// Jump to a specific track in a queue and play it.
     func play(_ track: Track, in style: AmbienceStyle) {
+        if style == .youtube, !tracks(in: ytScope).contains(track) { ytScope = .all }
         guard let i = queue(style).firstIndex(of: track) else { return }
         index[style] = i
         active = nil
@@ -223,9 +252,7 @@ final class MusicPlayer: ObservableObject {
 
     /// Add one or more YouTube / YT Music links (a playlist link expands to its videos).
     func addLink(_ raw: String) {
-        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let u = URL(string: s), let host = u.host?.lowercased(),
-              host.contains("youtube.com") || host.contains("youtu.be") else {
+        guard let s = YTDLP.normalize(raw) else {
             status = "That doesn't look like a YouTube link."
             return
         }
@@ -258,6 +285,43 @@ final class MusicPlayer: ObservableObject {
         links.removeAll { $0 == track }
         save()
         if wasPlaying, let st = active { index[st] = max(0, (index[st] ?? 0)); startCurrent() }
+    }
+
+    /// Remove every song of one playlist (or the singles) from the list.
+    func removeTracks(in scope: Scope) {
+        let gone = Set(tracks(in: scope).map(\.id))
+        let wasPlaying = nowPlaying.map { gone.contains($0.id) } ?? false
+        links.removeAll { gone.contains($0.id) }
+        if case .playlist = ytScope { ytScope = .all }
+        save()
+        if wasPlaying, active == .youtube { startCurrent() }
+    }
+
+    /// Download every song in a scope, two at a time.
+    func downloadAll(in scope: Scope) {
+        let want = tracks(in: scope).filter { !isDownloaded($0) && !isDownloading($0) }
+        let queued = Set(downloadQueue.map(\.id))
+        downloadQueue += want.filter { !queued.contains($0.id) }
+        pumpDownloads()
+    }
+
+    func cancelDownloads() { downloadQueue.removeAll() }
+    var pendingDownloads: Int { downloadQueue.count }
+
+    private var downloadQueue: [Track] = []
+    private var queueRunning = 0
+    private func pumpDownloads() {
+        while queueRunning < 2, !downloadQueue.isEmpty {
+            let t = downloadQueue.removeFirst()
+            guard !isDownloaded(t), !isDownloading(t) else { continue }
+            queueRunning += 1
+            downloadTracked(t.source) { [weak self] _ in
+                guard let self else { return }
+                self.queueRunning -= 1
+                self.pumpDownloads()
+            }
+        }
+        objectWillChange.send()
     }
 
     func clear(_ style: AmbienceStyle) {
@@ -435,16 +499,62 @@ enum YTDLP {
 
     /// Expand a link into tracks (one video, or every entry of a playlist). Titles only; no stream URLs yet.
     static func list(_ link: String, _ done: @escaping (Result<[Track], Error>) -> Void) {
-        async(["--flat-playlist", "--no-warnings", "--print", "%(title)s\t%(webpage_url,url)s", link]) { r in
-            done(r.flatMap { out in
+        let isPlaylist = URLComponents(string: link)?.queryItems?.contains { $0.name == "list" } ?? false
+        var args = ["--flat-playlist", "--no-warnings", "--ignore-errors",
+                    "--print", "%(playlist_title|)s\t%(title)s\t%(webpage_url,url)s"]
+        if !isPlaylist { args.append("--no-playlist") }
+        async(args + [link]) { r in
+            let parsed: Result<[Track], Error> = r.flatMap { out in
                 let tracks = out.split(separator: "\n").compactMap { line -> Track? in
-                    let parts = line.split(separator: "\t", maxSplits: 1).map(String.init)
-                    guard parts.count == 2, parts[1].hasPrefix("http") else { return nil }
-                    return Track(title: parts[0], source: parts[1])
+                    let parts = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
+                    guard parts.count == 3, parts[2].hasPrefix("http"), parts[1] != "NA",
+                          !parts[1].isEmpty, parts[1] != "[Private video]", parts[1] != "[Deleted video]" else { return nil }
+                    let g = parts[0].trimmingCharacters(in: .whitespaces)
+                    return Track(title: parts[1], source: parts[2], group: isPlaylist && !g.isEmpty && g != "NA" ? g : nil)
                 }
                 return tracks.isEmpty ? .failure(Failure(message: "No videos found at that link.")) : .success(tracks)
-            })
+            }
+            // A playlist that can't be read (private, Mix…) still has a playable video: fall back to it.
+            if case .failure = parsed, isPlaylist, let single = singleVideo(link) {
+                list(single, done)
+            } else {
+                done(parsed)
+            }
         }
+    }
+
+    /// Clean a pasted link: YT Music → YouTube, drop tracking params, drop endless Mix/Radio lists.
+    static func normalize(_ raw: String) -> String? {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var c = URLComponents(string: s), let host = c.host?.lowercased(),
+              host.hasSuffix("youtube.com") || host == "youtu.be" else { return nil }
+        if host == "youtu.be" {
+            let id = String(c.path.dropFirst())
+            guard !id.isEmpty else { return nil }
+            return "https://www.youtube.com/watch?v=\(id)"
+        }
+        c.scheme = "https"
+        c.host = "www.youtube.com"
+        if c.path.hasPrefix("/shorts/") {
+            return "https://www.youtube.com/watch?v=\(c.path.dropFirst("/shorts/".count))"
+        }
+        var items = (c.queryItems ?? []).filter { $0.name == "v" || $0.name == "list" }
+        let hasVideo = items.contains { $0.name == "v" }
+        if hasVideo, let l = items.first(where: { $0.name == "list" })?.value, l.hasPrefix("RD") {
+            items.removeAll { $0.name == "list" }     // auto-generated Mix / Radio: endless, not a real playlist
+        }
+        if c.path == "/playlist" || !hasVideo, let l = items.first(where: { $0.name == "list" })?.value {
+            return "https://www.youtube.com/playlist?list=\(l)"
+        }
+        guard hasVideo else { return nil }
+        c.path = "/watch"
+        c.queryItems = items
+        return c.string
+    }
+
+    private static func singleVideo(_ link: String) -> String? {
+        guard let v = URLComponents(string: link)?.queryItems?.first(where: { $0.name == "v" })?.value else { return nil }
+        return "https://www.youtube.com/watch?v=\(v)"
     }
 
     /// Downloaded audio lives here (~/Library/Caches/NotchFish/youtube/<videoID>.<ext>), capped at `cacheLimit`.

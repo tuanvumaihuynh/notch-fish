@@ -324,37 +324,22 @@ private struct PlaylistPanel: View {
                     .foregroundStyle(Theme.tertiary)
                 Spacer()
                 if music.busy { ProgressView().controlSize(.small) }
-                if !tracks.isEmpty {
+                if style == .mine, !tracks.isEmpty {
                     Button("Clear") { music.clear(style) }
                         .buttonStyle(.link)
                         .font(Theme.label(11.5, .medium))
                 }
             }
-            if style == .mine { fileControls } else { linkControls }
+            if style == .mine { fileControls } else { youtubeSummary }
             if let s = music.status {
                 Text(s).font(Theme.label(11.5, .medium)).foregroundStyle(Color(hex: 0xFFB86B))
             }
-            if !tracks.isEmpty {
+            if style == .mine, !tracks.isEmpty {
                 VStack(spacing: 2) {
                     ForEach(Array(tracks.enumerated()), id: \.element.id) { i, t in
                         TrackRow(index: i + 1, track: t, current: music.nowPlaying == t,
                                  play: { music.play(t, in: style) }, remove: { music.remove(t) })
-                            .contextMenu {
-                                Button("Play") { music.play(t, in: style) }
-                                if !t.isFile {
-                                    if music.isDownloaded(t) {
-                                        Button("Delete Download") { music.deleteDownload(t) }
-                                    } else if !music.isDownloading(t) {
-                                        Button("Download") { music.download(t) }
-                                    }
-                                } else {
-                                    Button("Show in Finder") {
-                                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: t.source)])
-                                    }
-                                }
-                                Divider()
-                                Button("Remove from List", role: .destructive) { music.remove(t) }
-                            }
+                            .contextMenu { TrackMenu(track: t, play: { music.play(t, in: style) }) }
                     }
                 }
             }
@@ -390,17 +375,36 @@ private struct PlaylistPanel: View {
         .controlSize(.regular)
     }
 
-    @ViewBuilder private var linkControls: some View {
-        if music.ytdlpInstalled {
-            HStack(spacing: 8) {
-                TextField("Paste a YouTube / YT Music link (video or playlist)", text: $link)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit(add)
-                Button("Add", action: add).disabled(link.trimmingCharacters(in: .whitespaces).isEmpty || music.busy)
-            }
-            DownloadsBar()
-        } else {
+    /// YouTube on the Music page stays small: what's playing next + a button to the library window.
+    @ViewBuilder private var youtubeSummary: some View {
+        if !music.ytdlpInstalled {
             HelperCard()
+        } else {
+            let q = music.queue(.youtube)
+            let cur = music.nowPlaying.flatMap { q.firstIndex(of: $0) } ?? -1
+            let upNext = q.isEmpty ? [] : (1...min(5, q.count)).map { q[(cur + $0 + q.count) % q.count] }
+            HStack(spacing: 10) {
+                Button { YouTubeLibraryController.shared.show() } label: {
+                    Label("Open YouTube Library", systemImage: "rectangle.stack.badge.play")
+                }
+                .buttonStyle(.borderedProminent)
+                Text("Add links, pick playlists and songs, manage downloads.")
+                    .font(Theme.label(11, .regular)).foregroundStyle(Theme.tertiary)
+            }
+            if !upNext.isEmpty {
+                Text("UP NEXT")
+                    .font(.system(size: 10, weight: .heavy, design: .rounded))
+                    .tracking(1.1)
+                    .foregroundStyle(Theme.tertiary)
+                    .padding(.top, 4)
+                VStack(spacing: 2) {
+                    ForEach(Array(upNext.enumerated()), id: \.offset) { i, t in
+                        TrackRow(index: i + 1, track: t, current: false,
+                                 play: { music.play(t, in: .youtube) }, remove: { music.remove(t) })
+                            .contextMenu { TrackMenu(track: t, play: { music.play(t, in: .youtube) }) }
+                    }
+                }
+            }
         }
     }
 
@@ -410,7 +414,7 @@ private struct PlaylistPanel: View {
     }
 }
 
-private struct TrackRow: View {
+struct TrackRow: View {
     let index: Int
     let track: Track
     let current: Bool
@@ -461,7 +465,7 @@ private struct TrackRow: View {
 }
 
 /// Shown on the YouTube source until the yt-dlp helper is available: says what gets downloaded, from where.
-private struct HelperCard: View {
+struct HelperCard: View {
     @ObservedObject private var music = MusicPlayer.shared
 
     var body: some View {
@@ -531,11 +535,66 @@ private struct HelperCard: View {
 }
 
 /// Storage summary for downloaded YouTube songs: size, limit, clear, and the helper itself.
-private struct DownloadsBar: View {
+struct DownloadsBar: View {
+    var compact = false
     @ObservedObject private var music = MusicPlayer.shared
     private let limits = [500, 1000, 2000, 5000, 10000]
 
     var body: some View {
+        if compact {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Image(systemName: "internaldrive").font(.system(size: 11)).foregroundStyle(Theme.tertiary)
+                    Text("\(music.downloads.count) downloaded · \(mb(music.downloadedBytes))")
+                        .font(Theme.label(11, .medium)).foregroundStyle(Theme.secondary)
+                    Spacer()
+                    moreMenu
+                }
+                HStack(spacing: 4) {
+                    Text("Keep up to").font(Theme.label(11, .regular)).foregroundStyle(Theme.tertiary)
+                    limitPicker
+                }
+            }
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.04)))
+        } else {
+            wide
+        }
+    }
+
+    private var limitPicker: some View {
+        Picker("", selection: $music.cacheLimitMB) {
+            ForEach(limits, id: \.self) { Text(mb(Int64($0) * 1_000_000)).tag($0) }
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .fixedSize()
+        .controlSize(.small)
+        .help("When full, the songs you played longest ago are removed.")
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            Button("Show Downloads in Finder") {
+                try? FileManager.default.createDirectory(at: YTDLP.cacheDir, withIntermediateDirectories: true)
+                NSWorkspace.shared.open(YTDLP.cacheDir)
+            }
+            Button("Delete All Downloads", role: .destructive) { music.clearDownloads() }
+                .disabled(music.downloads.isEmpty)
+            Divider()
+            if music.helperSource == "NotchFish" {
+                Button("Remove yt-dlp Helper", role: .destructive) { music.removeYTDLP() }
+            } else {
+                Text("Using yt-dlp from Homebrew")
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+    }
+
+    private var wide: some View {
         HStack(spacing: 10) {
             Image(systemName: "internaldrive").font(.system(size: 11)).foregroundStyle(Theme.tertiary)
             Text("Downloaded \(music.downloads.count) song\(music.downloads.count == 1 ? "" : "s") · \(mb(music.downloadedBytes))")

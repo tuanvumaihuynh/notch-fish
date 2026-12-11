@@ -94,7 +94,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             self.state.open = false
         }
         // Back to a menu-bar-only app: drop the Dock icon once the window is gone.
-        DispatchQueue.main.async { NSApp.setActivationPolicy(.accessory) }
+        DispatchQueue.main.async {
+            if !YouTubeLibraryController.shared.isVisible { NSApp.setActivationPolicy(.accessory) }
+        }
     }
     func windowDidMiniaturize(_ notification: Notification) { AquariumStage.shared?.setVisible(false); state.live = false }
     func windowDidDeminiaturize(_ notification: Notification) { AquariumStage.shared?.setVisible(true); state.live = true }
