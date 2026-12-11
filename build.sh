@@ -25,6 +25,9 @@ fi
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/NotchFish"
+# Game assets (skins art, audio) → Contents/Resources (loaded via Bundle.main; see Assets.swift)
+mkdir -p "$APP/Contents/Resources"
+rsync -a --delete --exclude "preview.png" Sources/NotchFish/Resources/ "$APP/Contents/Resources/Game/"
 cp "$ICNS" "$APP/Contents/Resources/AppIcon.icns"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
