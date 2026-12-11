@@ -79,7 +79,7 @@ final class Ambience {
 
     /// Audition a style for a few seconds, then fall back to whatever should be playing.
     func preview(_ style: AmbienceStyle) {
-        guard style != .off else { return }
+        guard style.isSynth else { return }
         previewStyle = style
         previewWork?.cancel()
         refresh()
@@ -90,10 +90,23 @@ final class Ambience {
     /// Re-evaluate whether (and what) to play.
     func refresh() {
         guard Thread.isMainThread else { DispatchQueue.main.async { self.refresh() }; return }
+        let music = MusicPlayer.shared
         let shouldPlay = enabled && settings.soundOn && settings.musicPlaying && settings.ambienceStyle != .off
+            && !music.otherAppPlaying   // Spotify / Apple Music is playing: stay quiet
         let desired: AmbienceStyle? = settings.soundOn ? (previewStyle ?? (shouldPlay ? settings.ambienceStyle : nil)) : nil
-        transition(to: desired)
+        if let d = desired, d.isPlaylist {
+            playlistStyle = d
+            transition(to: nil)
+            music.play(d)
+        } else {
+            playlistStyle = nil
+            if settings.ambienceStyle.isPlaylist { music.pause() } else { music.stop() }
+            transition(to: desired)
+        }
+        updateSync()
     }
+    /// Set while My Music / YouTube is the audible source (played by MusicPlayer, not the engine).
+    private var playlistStyle: AmbienceStyle?
 
     // MARK: Transitions
 
@@ -171,6 +184,8 @@ final class Ambience {
             if !busy {
                 timer.invalidate()
                 self.fadeTimer = nil
+                // Fades settled: drop loops nobody is playing (re-rendered on demand in ~1s).
+                self.trimCache(keeping: Set(self.playerStyle.compactMap { $0 }))
                 self.updateSync()
                 if !self.isPlaying { self.hub.scheduleIdle(after: 1) }
             }
@@ -193,6 +208,7 @@ final class Ambience {
     /// Cheap per-frame position: re-anchors on the player clock at most once a second
     /// (`playerTime(forNodeTime:)` is expensive) and extrapolates on the host clock in between.
     private func musicPosition() -> Double {
+        if playlistStyle != nil { return MusicPlayer.shared.position }
         guard let i = syncPlayer, let st = playerStyle[i], let buf = cache[st] else { posAnchor = nil; return 0 }
         let now = CACurrentMediaTime()
         let lenSec = Double(buf.frameLength) / AudioHub.sampleRate
@@ -228,6 +244,7 @@ final class Ambience {
         case .lofi: return AmbienceSynth.lofiBPM
         case .rain: return 60
         case .pond: return 57     // ≈ average cricket chirp-train rate (one every ~1.05s)
+        case .mine, .youtube: return 100   // unknown tempo: a relaxed generic pulse
         case .off: return 60
         }
     }
@@ -235,6 +252,13 @@ final class Ambience {
     /// Update MusicSync (style/bpm/energy) ~30×/s while anything is audible; idle otherwise.
     private func updateSync() {
         let sync = MusicSync.shared
+        if let ps = playlistStyle {
+            sync.style = ps
+            sync.bpm = Ambience.bpm(for: ps)
+            sync.energy = 0.5
+            syncTimer?.invalidate(); syncTimer = nil
+            return
+        }
         guard let i = syncPlayer, let st = playerStyle[i], gains[i] > 0 || targets[i] > 0 else {
             sync.style = nil
             sync.energy = 0
@@ -282,16 +306,20 @@ final class Ambience {
         generating.insert(style)
         let format = hub.stereoFormat
         genQueue.async { [weak self] in
-            guard let loop = AmbienceSynth.render(style) else { return }
+            // Rendering a loop costs ~30s of CPU; it's deterministic, so keep the result on disk.
+            let loop: StereoLoop
+            if let cached = Ambience.loadCached(style) { loop = cached }
+            else {
+                guard let fresh = AmbienceSynth.render(style) else { return }
+                Ambience.saveCached(fresh, style)
+                loop = fresh
+            }
             let buf = Ambience.makeBuffer(loop, format: format)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.generating.remove(style)
-                // Keep memory bounded: the current style plus the most recent other one.
-                if self.cache.count >= 2, let evict = self.cache.keys.first(where: { $0 != self.wanted && $0 != style }) {
-                    self.cache[evict] = nil
-                    self.energyCurves[evict] = nil
-                }
+                // Keep memory bounded: a rendered loop is ~35 MB, so hold only what's audible.
+                self.trimCache(keeping: [style])
                 self.cache[style] = buf
                 self.energyCurves[style] = loop.energy
                 let cbs = self.pendingDone.removeValue(forKey: style) ?? []
@@ -299,7 +327,51 @@ final class Ambience {
             }
         }
     }
+    private func trimCache(keeping keep: Set<AmbienceStyle>) {
+        for k in cache.keys where !keep.contains(k) {
+            cache[k] = nil
+            energyCurves[k] = nil
+        }
+    }
     private var pendingDone: [AmbienceStyle: [(AVAudioPCMBuffer) -> Void]] = [:]
+
+    // MARK: Disk cache (~/Library/Caches/NotchFish/ambience-v<N>-<style>.loop)
+
+    private static func cacheURL(_ style: AmbienceStyle) -> URL {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("NotchFish", isDirectory: true)
+        return dir.appendingPathComponent("ambience-v\(AmbienceSynth.cacheVersion)-\(style.rawValue).loop")
+    }
+
+    /// Layout: [count: Int64][energyCount: Int64][l: Float × count][r: Float × count][energy: Float × energyCount]
+    static func saveCached(_ loop: StereoLoop, _ style: AmbienceStyle) {
+        let url = cacheURL(style)
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var data = Data()
+        var n = Int64(loop.count), e = Int64(loop.energy.count)
+        withUnsafeBytes(of: &n) { data.append(contentsOf: $0) }
+        withUnsafeBytes(of: &e) { data.append(contentsOf: $0) }
+        loop.l.withUnsafeBytes { data.append(contentsOf: $0) }
+        loop.r.withUnsafeBytes { data.append(contentsOf: $0) }
+        loop.energy.withUnsafeBytes { data.append(contentsOf: $0) }
+        try? data.write(to: url, options: .atomic)
+    }
+
+    static func loadCached(_ style: AmbienceStyle) -> StereoLoop? {
+        guard let data = try? Data(contentsOf: cacheURL(style), options: .alwaysMapped), data.count >= 16 else { return nil }
+        return data.withUnsafeBytes { raw -> StereoLoop? in
+            let n = Int(raw.loadUnaligned(fromByteOffset: 0, as: Int64.self))
+            let e = Int(raw.loadUnaligned(fromByteOffset: 8, as: Int64.self))
+            let f = MemoryLayout<Float>.size
+            guard n > 0, e >= 0, data.count == 16 + (2 * n + e) * f else { return nil }
+            var loop = StereoLoop(count: n)
+            loop.l.withUnsafeMutableBytes { $0.copyMemory(from: UnsafeRawBufferPointer(rebasing: raw[16 ..< 16 + n * f])) }
+            loop.r.withUnsafeMutableBytes { $0.copyMemory(from: UnsafeRawBufferPointer(rebasing: raw[16 + n * f ..< 16 + 2 * n * f])) }
+            loop.energy = [Float](repeating: 0, count: e)
+            loop.energy.withUnsafeMutableBytes { $0.copyMemory(from: UnsafeRawBufferPointer(rebasing: raw[16 + 2 * n * f ..< data.count])) }
+            return loop
+        }
+    }
 
     static func makeBuffer(_ loop: StereoLoop, format: AVAudioFormat) -> AVAudioPCMBuffer {
         let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(loop.count))!

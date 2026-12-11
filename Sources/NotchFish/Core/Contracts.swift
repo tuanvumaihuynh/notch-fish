@@ -3,15 +3,17 @@ import Combine
 
 // Shared contracts between Scene / Notch (Platform) / Window (UI). Owned by the lead.
 
-/// Background soundscape styles (all synthesized, no asset files).
+/// Background music sources: three synthesized soundscapes, the user's own files, YouTube links, or off.
 enum AmbienceStyle: String, CaseIterable, Identifiable {
-    case lofi, rain, pond, off
+    case lofi, rain, pond, mine, youtube, off
     var id: String { rawValue }
     var title: String {
         switch self {
         case .lofi: return "Lo-fi"
         case .rain: return "Rain"
         case .pond: return "Night pond"
+        case .mine: return "My Music"
+        case .youtube: return "YouTube"
         case .off: return "Off"
         }
     }
@@ -20,9 +22,15 @@ enum AmbienceStyle: String, CaseIterable, Identifiable {
         case .lofi: return "music.note"
         case .rain: return "cloud.rain"
         case .pond: return "moon.stars"
+        case .mine: return "music.note.list"
+        case .youtube: return "play.rectangle.fill"
         case .off: return "speaker.slash"
         }
     }
+    /// Generated on the Mac by AmbienceSynth (vs. played from files / YouTube).
+    var isSynth: Bool { self == .lofi || self == .rain || self == .pond }
+    /// Played by MusicPlayer from a track queue.
+    var isPlaylist: Bool { self == .mine || self == .youtube }
 }
 
 /// User settings (persisted in UserDefaults).

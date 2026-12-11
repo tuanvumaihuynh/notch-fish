@@ -1,0 +1,403 @@
+import AVFoundation
+import AppKit
+import Combine
+
+/// One song in a playlist: a file on this Mac or a YouTube / YT Music link.
+struct Track: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var title: String
+    /// File path (My Music) or web URL (YouTube).
+    var source: String
+    var isFile: Bool { !source.hasPrefix("http") }
+}
+
+/// Plays the user's own music ("My Music" files, YouTube links) with AVPlayer.
+/// Ambience decides *whether* it plays; this owns the queues, yt-dlp, and "now playing" state.
+final class MusicPlayer: ObservableObject {
+    static let shared = MusicPlayer()
+
+    @Published private(set) var files: [Track] = []
+    @Published private(set) var links: [Track] = []
+    @Published private(set) var nowPlaying: Track?
+    /// Shown under the YouTube card while resolving / when something fails.
+    @Published private(set) var status: String?
+    @Published private(set) var busy = false
+    /// Another app (Spotify, Apple Music) is playing; our music yields to it.
+    @Published private(set) var otherAppPlaying = false
+    @Published var ytdlpInstalled = false
+
+    private var player: AVPlayer?
+    private var endObserver: Any?
+    private var active: AmbienceStyle?
+    private var index: [AmbienceStyle: Int] = [:]
+    private var resolveTask: Process?
+    private let d = UserDefaults.standard
+    private var cancellables: Set<AnyCancellable> = []
+
+    private init() {
+        files = load("music.files")
+        links = load("music.links")
+        ytdlpInstalled = YTDLP.binary() != nil
+        AppSettings.shared.$ambienceVolume.sink { [weak self] v in
+            self?.player?.volume = AudioHub.gain(v, curve: 1.3)
+        }.store(in: &cancellables)
+        watchOtherPlayers()
+    }
+
+    func queue(_ style: AmbienceStyle) -> [Track] { style == .mine ? files : links }
+
+    /// Seconds into the current song (drives the strip's beat visuals).
+    var position: Double { player.map { CMTimeGetSeconds($0.currentTime()) }.flatMap { $0.isFinite ? $0 : nil } ?? 0 }
+    var isPlaying: Bool { (player?.rate ?? 0) > 0 }
+
+    // MARK: Transport (called by Ambience)
+
+    func play(_ style: AmbienceStyle) {
+        guard style.isPlaylist else { return }
+        if active == style, let p = player {
+            if p.rate == 0 { p.play() }
+            return
+        }
+        active = style
+        startCurrent()
+    }
+
+    func pause() {
+        player?.pause()
+    }
+
+    /// Stop and forget the current item (style switched away).
+    func stop() {
+        active = nil
+        resolveTask?.terminate(); resolveTask = nil
+        teardown()
+        nowPlaying = nil
+    }
+
+    func next() { advance(+1) }
+    func previous() { advance(-1) }
+
+    /// Jump to a specific track in a queue and play it.
+    func play(_ track: Track, in style: AmbienceStyle) {
+        guard let i = queue(style).firstIndex(of: track) else { return }
+        index[style] = i
+        active = nil
+        if AppSettings.shared.ambienceStyle != style || !MusicControl.isOn {
+            MusicControl.select(style)   // Ambience will call play(style)
+        } else {
+            play(style)
+        }
+    }
+
+    private func advance(_ step: Int) {
+        guard let st = active else { return }
+        let q = queue(st)
+        guard !q.isEmpty else { return }
+        index[st] = ((index[st] ?? 0) + step + q.count) % q.count
+        startCurrent()
+    }
+
+    private func startCurrent() {
+        guard let st = active else { return }
+        let q = queue(st)
+        teardown()
+        guard !q.isEmpty else {
+            nowPlaying = nil
+            status = st == .mine ? "Add songs to start." : "Paste a link to start."
+            return
+        }
+        let i = min(index[st] ?? 0, q.count - 1)
+        index[st] = i
+        let t = q[i]
+        nowPlaying = t
+        status = nil
+        if t.isFile {
+            start(URL(fileURLWithPath: t.source))
+        } else {
+            busy = true
+            status = "Loading…"
+            resolve(t.source) { [weak self] result in
+                guard let self, self.active == st, self.nowPlaying == t else { return }
+                self.busy = false
+                switch result {
+                case .success(let r):
+                    self.status = nil
+                    if r.title != t.title, !r.title.isEmpty { self.rename(t, to: r.title) }
+                    self.start(r.url)
+                case .failure(let e):
+                    self.status = e.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func start(_ url: URL) {
+        let item = AVPlayerItem(url: url)
+        // Small forward buffer: streaming audio, not video.
+        item.preferredForwardBufferDuration = 20
+        let p = AVPlayer(playerItem: item)
+        p.automaticallyWaitsToMinimizeStalling = true
+        p.volume = AudioHub.gain(AppSettings.shared.ambienceVolume, curve: 1.3)
+        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item,
+                                                             queue: .main) { [weak self] _ in self?.advance(+1) }
+        item.publisher(for: \.status).receive(on: DispatchQueue.main).sink { [weak self] s in
+            guard let self, s == .failed else { return }
+            self.status = "Can't play this one — skipping."
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                guard let self, self.player === p else { return }
+                self.advance(+1)
+            }
+        }.store(in: &itemCancellables)
+        player = p
+        p.play()
+    }
+    private var itemCancellables: Set<AnyCancellable> = []
+
+    private func teardown() {
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        player = nil
+        itemCancellables.removeAll()
+        if let o = endObserver { NotificationCenter.default.removeObserver(o); endObserver = nil }
+    }
+
+    // MARK: Library
+
+    func addFiles(_ urls: [URL]) {
+        let exts: Set<String> = ["mp3", "m4a", "aac", "wav", "aiff", "aif", "flac", "caf", "alac", "mp4"]
+        var found: [URL] = []
+        for u in urls {
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: u.path, isDirectory: &isDir), isDir.boolValue {
+                let e = FileManager.default.enumerator(at: u, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
+                while found.count < 2000, let f = e?.nextObject() as? URL {
+                    if exts.contains(f.pathExtension.lowercased()) { found.append(f) }
+                }
+            } else if exts.contains(u.pathExtension.lowercased()) {
+                found.append(u)
+            }
+        }
+        let known = Set(files.map(\.source))
+        let new = found.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+            .filter { !known.contains($0.path) }
+            .map { Track(title: $0.deletingPathExtension().lastPathComponent, source: $0.path) }
+        files += new
+        save()
+    }
+
+    /// Add one or more YouTube / YT Music links (a playlist link expands to its videos).
+    func addLink(_ raw: String) {
+        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let u = URL(string: s), let host = u.host?.lowercased(),
+              host.contains("youtube.com") || host.contains("youtu.be") else {
+            status = "That doesn't look like a YouTube link."
+            return
+        }
+        guard YTDLP.binary() != nil else { status = "Install the YouTube helper first."; return }
+        busy = true
+        status = "Reading link…"
+        YTDLP.list(s) { [weak self] result in
+            guard let self else { return }
+            self.busy = false
+            switch result {
+            case .success(let items):
+                let known = Set(self.links.map(\.source))
+                let new = items.filter { !known.contains($0.source) }
+                self.links += new
+                self.save()
+                self.status = new.isEmpty ? "Already in your list." : nil
+                if AppSettings.shared.ambienceStyle == .youtube, self.nowPlaying == nil, MusicControl.isOn {
+                    self.active = nil
+                    self.play(.youtube)
+                }
+            case .failure(let e):
+                self.status = e.localizedDescription
+            }
+        }
+    }
+
+    func remove(_ track: Track) {
+        let wasPlaying = nowPlaying == track
+        files.removeAll { $0 == track }
+        links.removeAll { $0 == track }
+        save()
+        if wasPlaying, let st = active { index[st] = max(0, (index[st] ?? 0)); startCurrent() }
+    }
+
+    func clear(_ style: AmbienceStyle) {
+        if style == .mine { files = [] } else { links = [] }
+        save()
+        if active == style { stop(); active = style; startCurrent() }
+    }
+
+    private func rename(_ t: Track, to title: String) {
+        if let i = links.firstIndex(of: t) { links[i].title = title; nowPlaying = links[i]; save() }
+    }
+
+    private func load(_ key: String) -> [Track] {
+        guard let data = d.data(forKey: key) else { return [] }
+        return (try? JSONDecoder().decode([Track].self, from: data)) ?? []
+    }
+
+    private func save() {
+        d.set(try? JSONEncoder().encode(files), forKey: "music.files")
+        d.set(try? JSONEncoder().encode(links), forKey: "music.links")
+    }
+
+    // MARK: yt-dlp
+
+    func installYTDLP() {
+        busy = true
+        status = "Downloading YouTube helper (yt-dlp)…"
+        YTDLP.install { [weak self] ok in
+            guard let self else { return }
+            self.busy = false
+            self.ytdlpInstalled = ok
+            self.status = ok ? nil : "Download failed. Install it with: brew install yt-dlp"
+        }
+    }
+
+    private func resolve(_ link: String, _ done: @escaping (Result<(title: String, url: URL), Error>) -> Void) {
+        resolveTask?.terminate()
+        resolveTask = YTDLP.resolve(link) { [weak self] r in
+            self?.resolveTask = nil
+            done(r)
+        }
+    }
+
+    // MARK: Spotify / Apple Music
+
+    /// Pause our music while Spotify or Apple Music plays; resume when they stop.
+    private func watchOtherPlayers() {
+        let dnc = DistributedNotificationCenter.default()
+        for name in ["com.spotify.client.PlaybackStateChanged", "com.apple.Music.playerInfo", "com.apple.iTunes.playerInfo"] {
+            dnc.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] n in
+                let state = n.userInfo?["Player State"] as? String
+                self?.setOtherPlaying(state == "Playing")
+            }
+        }
+    }
+
+    private func setOtherPlaying(_ v: Bool) {
+        guard otherAppPlaying != v else { return }
+        otherAppPlaying = v
+        Ambience.shared.refresh()
+    }
+}
+
+private final class Locked<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var v: T
+    init(_ v: T) { self.v = v }
+    var value: T {
+        get { lock.lock(); defer { lock.unlock() }; return v }
+        set { lock.lock(); v = newValue; lock.unlock() }
+    }
+}
+
+/// Thin wrapper around the yt-dlp command line (system install or our own copy in Application Support).
+enum YTDLP {
+    struct Failure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    static var ownCopy: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("NotchFish/bin/yt-dlp")
+    }
+
+    static func binary() -> String? {
+        let candidates = [ownCopy.path, "/opt/homebrew/bin/yt-dlp", "/usr/local/bin/yt-dlp"]
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// Download the official standalone macOS build from the yt-dlp GitHub releases.
+    static func install(_ done: @escaping (Bool) -> Void) {
+        let src = URL(string: "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos")!
+        URLSession.shared.downloadTask(with: src) { tmp, resp, _ in
+            var ok = false
+            if let tmp, (resp as? HTTPURLResponse)?.statusCode == 200 {
+                let fm = FileManager.default
+                try? fm.createDirectory(at: ownCopy.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? fm.removeItem(at: ownCopy)
+                if (try? fm.moveItem(at: tmp, to: ownCopy)) != nil {
+                    ok = (try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: ownCopy.path)) != nil
+                    _ = run(["-d", "com.apple.quarantine", ownCopy.path], exe: "/usr/bin/xattr")
+                }
+            }
+            DispatchQueue.main.async { done(ok) }
+        }.resume()
+    }
+
+    /// Expand a link into tracks (one video, or every entry of a playlist). Titles only; no stream URLs yet.
+    static func list(_ link: String, _ done: @escaping (Result<[Track], Error>) -> Void) {
+        async(["--flat-playlist", "--no-warnings", "--print", "%(title)s\t%(webpage_url,url)s", link]) { r in
+            done(r.flatMap { out in
+                let tracks = out.split(separator: "\n").compactMap { line -> Track? in
+                    let parts = line.split(separator: "\t", maxSplits: 1).map(String.init)
+                    guard parts.count == 2, parts[1].hasPrefix("http") else { return nil }
+                    return Track(title: parts[0], source: parts[1])
+                }
+                return tracks.isEmpty ? .failure(Failure(message: "No videos found at that link.")) : .success(tracks)
+            })
+        }
+    }
+
+    /// Resolve a video link to a direct audio stream AVPlayer can play (m4a/AAC preferred). URLs expire, so resolve per play.
+    @discardableResult
+    static func resolve(_ link: String, _ done: @escaping (Result<(title: String, url: URL), Error>) -> Void) -> Process? {
+        async(["-f", "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/18", "--no-playlist", "--no-warnings",
+               "--print", "title", "--print", "urls", link]) { r in
+            done(r.flatMap { out in
+                let lines = out.split(separator: "\n").map(String.init)
+                guard lines.count >= 2, let u = URL(string: lines[1]) else {
+                    return .failure(Failure(message: "Couldn't load this video."))
+                }
+                return .success((lines[0], u))
+            })
+        }
+    }
+
+    @discardableResult
+    private static func async(_ args: [String], _ done: @escaping (Result<String, Error>) -> Void) -> Process? {
+        guard let exe = binary() else { done(.failure(Failure(message: "YouTube helper not installed."))); return nil }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: exe)
+        p.arguments = args
+        let out = Pipe(), err = Pipe()
+        p.standardOutput = out
+        p.standardError = err
+        do { try p.run() } catch { done(.failure(error)); return nil }
+        // Drain the pipes while it runs (a long playlist would otherwise fill the pipe and stall yt-dlp).
+        let errData = Locked(Data())
+        DispatchQueue.global(qos: .utility).async {
+            errData.value = err.fileHandleForReading.readDataToEndOfFile()
+        }
+        DispatchQueue.global(qos: .utility).async {
+            let outData = out.fileHandleForReading.readDataToEndOfFile()
+            p.waitUntilExit()
+            let proc = p
+            let o = String(data: outData, encoding: .utf8) ?? ""
+            let e = String(data: errData.value, encoding: .utf8) ?? ""
+            DispatchQueue.main.async {
+                if proc.terminationReason == .uncaughtSignal { return }   // cancelled
+                if proc.terminationStatus == 0 { done(.success(o)) }
+                else {
+                    let msg = e.split(separator: "\n").last { $0.contains("ERROR") }.map(String.init) ?? "yt-dlp failed."
+                    done(.failure(Failure(message: msg.replacingOccurrences(of: "ERROR: ", with: ""))))
+                }
+            }
+        }
+        return p
+    }
+
+    private static func run(_ args: [String], exe: String) -> Int32 {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: exe)
+        p.arguments = args
+        try? p.run()
+        p.waitUntilExit()
+        return p.terminationStatus
+    }
+}

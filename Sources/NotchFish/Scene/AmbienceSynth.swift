@@ -114,13 +114,15 @@ struct Reverb {
 
 enum AmbienceSynth {
     static let sr = AudioHub.sampleRate
+    /// Bump whenever a generator changes: rendered loops are cached on disk under this version.
+    static let cacheVersion = 1
 
     static func render(_ style: AmbienceStyle) -> StereoLoop? {
         switch style {
         case .lofi: return lofi()
         case .rain: return rain()
         case .pond: return pond()
-        case .off: return nil
+        case .mine, .youtube, .off: return nil
         }
     }
 
@@ -130,7 +132,7 @@ enum AmbienceSynth {
         case .lofi: return 0.126   // ≈ -18 dBFS
         case .rain: return 0.112   // ≈ -19 dBFS
         case .pond: return 0.100   // ≈ -20 dBFS
-        case .off: return 0
+        case .mine, .youtube, .off: return 0
         }
     }
 

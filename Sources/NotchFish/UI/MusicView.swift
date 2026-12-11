@@ -1,8 +1,11 @@
 import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
 
 /// Calm "now playing" page: pick a soundscape, play/pause, set the volume. Mouse-only.
 struct MusicView: View {
     @ObservedObject private var settings = AppSettings.shared
+    @ObservedObject private var music = MusicPlayer.shared
 
     private var playing: Bool { MusicControl.isOn }
     /// The style shown in the hero (keeps the last real style visible when "Off" is chosen).
@@ -17,6 +20,16 @@ struct MusicView: View {
                         EmptyView()
                     }
                     hero
+                    if music.otherAppPlaying && settings.musicPlaying && settings.ambienceStyle != .off {
+                        Label("Paused while Spotify or Apple Music is playing. It resumes when they stop.",
+                              systemImage: "headphones")
+                            .font(Theme.label(11.5, .medium))
+                            .foregroundStyle(Color(hex: 0xFFB86B))
+                            .padding(.leading, 4)
+                    }
+                    if settings.ambienceStyle.isPlaylist {
+                        PlaylistPanel(style: settings.ambienceStyle)
+                    }
                     VStack(alignment: .leading, spacing: 10) {
                         Text("SOUNDSCAPES")
                             .font(.system(size: 10, weight: .heavy, design: .rounded))
@@ -33,7 +46,7 @@ struct MusicView: View {
                             }
                         }
                     }
-                    Text("Every note is generated on your Mac — no streaming, no files, no ads.")
+                    Text("Lo-fi, Rain and Night pond are generated on your Mac. YouTube links play through yt-dlp.")
                         .font(Theme.label(11, .regular))
                         .foregroundStyle(Theme.tertiary)
                         .padding(.leading, 4)
@@ -60,16 +73,23 @@ struct MusicView: View {
                         .tracking(1.2)
                         .foregroundStyle(playing ? Theme.accent : Theme.tertiary)
                 }
-                Text(heroStyle == .off ? "Silence" : heroStyle.title)
-                    .font(Theme.title(34))
+                Text(heroStyle == .off ? "Silence" : (heroStyle.isPlaylist ? (music.nowPlaying?.title ?? heroStyle.title) : heroStyle.title))
+                    .font(Theme.title(heroStyle.isPlaylist && music.nowPlaying != nil ? 24 : 34))
                     .foregroundStyle(.white)
+                    .lineLimit(2)
                     .contentTransition(.opacity)
-                Text(heroStyle.blurb)
+                Text(heroStyle.isPlaylist && music.nowPlaying != nil ? heroStyle.title : heroStyle.blurb)
                     .font(Theme.label(13, .regular))
                     .foregroundStyle(Theme.secondary)
 
                 HStack(spacing: 16) {
+                    if heroStyle.isPlaylist {
+                        SkipButton(symbol: "backward.fill") { music.previous() }
+                    }
                     PlayButton(playing: playing) { withAnimation(.snappy) { MusicControl.togglePlay() } }
+                    if heroStyle.isPlaylist {
+                        SkipButton(symbol: "forward.fill") { music.next() }
+                    }
                     VolumeRow(value: $settings.ambienceVolume, enabled: heroStyle != .off)
                 }
                 .padding(.top, 6)
@@ -263,5 +283,156 @@ private struct StyleCard: View {
         }
         .buttonStyle(.plain)
         .onHover { h in withAnimation(.easeOut(duration: 0.15)) { hovering = h } }
+    }
+}
+
+private struct SkipButton: View {
+    let symbol: String
+    let action: () -> Void
+    @State private var hovering = false
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(.white.opacity(hovering ? 1 : 0.75))
+                .frame(width: 34, height: 34)
+                .background(Circle().fill(Theme.card))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+    }
+}
+
+/// Track list for My Music (files / folders) and YouTube (pasted links, playlists expand).
+private struct PlaylistPanel: View {
+    let style: AmbienceStyle
+    @ObservedObject private var music = MusicPlayer.shared
+    @State private var link = ""
+    @State private var dropping = false
+
+    private var tracks: [Track] { music.queue(style) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Text(style == .mine ? "MY MUSIC" : "YOUTUBE")
+                    .font(.system(size: 10, weight: .heavy, design: .rounded))
+                    .tracking(1.1)
+                    .foregroundStyle(Theme.tertiary)
+                Text("\(tracks.count) song\(tracks.count == 1 ? "" : "s")")
+                    .font(Theme.label(11, .regular))
+                    .foregroundStyle(Theme.tertiary)
+                Spacer()
+                if music.busy { ProgressView().controlSize(.small) }
+                if !tracks.isEmpty {
+                    Button("Clear") { music.clear(style) }
+                        .buttonStyle(.link)
+                        .font(Theme.label(11.5, .medium))
+                }
+            }
+            if style == .mine { fileControls } else { linkControls }
+            if let s = music.status {
+                Text(s).font(Theme.label(11.5, .medium)).foregroundStyle(Color(hex: 0xFFB86B))
+            }
+            if !tracks.isEmpty {
+                VStack(spacing: 2) {
+                    ForEach(Array(tracks.enumerated()), id: \.element.id) { i, t in
+                        TrackRow(index: i + 1, track: t, current: music.nowPlaying == t,
+                                 play: { music.play(t, in: style) }, remove: { music.remove(t) })
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Theme.card))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .strokeBorder(dropping ? Theme.accent : Theme.stroke, lineWidth: dropping ? 1.5 : 0.6))
+        .onDrop(of: [.fileURL], isTargeted: $dropping) { providers in
+            guard style == .mine else { return false }
+            for p in providers {
+                _ = p.loadObject(ofClass: URL.self) { url, _ in
+                    if let url { DispatchQueue.main.async { music.addFiles([url]) } }
+                }
+            }
+            return true
+        }
+    }
+
+    private var fileControls: some View {
+        HStack(spacing: 10) {
+            Button {
+                let panel = NSOpenPanel()
+                panel.canChooseFiles = true
+                panel.canChooseDirectories = true
+                panel.allowsMultipleSelection = true
+                panel.allowedContentTypes = [.audio, .folder]
+                panel.prompt = "Add"
+                if panel.runModal() == .OK { music.addFiles(panel.urls) }
+            } label: { Label("Add Songs or Folder…", systemImage: "plus") }
+            Text("or drop files here").font(Theme.label(11, .regular)).foregroundStyle(Theme.tertiary)
+        }
+        .controlSize(.regular)
+    }
+
+    @ViewBuilder private var linkControls: some View {
+        if music.ytdlpInstalled {
+            HStack(spacing: 8) {
+                TextField("Paste a YouTube / YT Music link (video or playlist)", text: $link)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(add)
+                Button("Add", action: add).disabled(link.trimmingCharacters(in: .whitespaces).isEmpty || music.busy)
+            }
+        } else {
+            HStack(spacing: 10) {
+                Button { music.installYTDLP() } label: { Label("Install YouTube helper", systemImage: "arrow.down.circle") }
+                    .disabled(music.busy)
+                Text("Downloads yt-dlp (open source, ~35 MB) from its GitHub releases.")
+                    .font(Theme.label(11, .regular)).foregroundStyle(Theme.tertiary)
+            }
+        }
+    }
+
+    private func add() {
+        music.addLink(link)
+        link = ""
+    }
+}
+
+private struct TrackRow: View {
+    let index: Int
+    let track: Track
+    let current: Bool
+    let play: () -> Void
+    let remove: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Group {
+                if current { EQBars(color: Theme.accent, count: 3, maxHeight: 10, barWidth: 2) }
+                else { Text("\(index)").monospacedDigit() }
+            }
+            .frame(width: 22)
+            .font(Theme.label(11, .medium))
+            .foregroundStyle(Theme.tertiary)
+            Text(track.title)
+                .font(Theme.label(12.5, current ? .bold : .regular))
+                .foregroundStyle(current ? Theme.accent : .white.opacity(0.85))
+                .lineLimit(1)
+            Spacer()
+            if hovering {
+                Button(action: remove) { Image(systemName: "xmark") }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.tertiary)
+                    .help("Remove")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 8).fill(hovering ? Theme.cardHover : .clear))
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2, perform: play)
+        .onHover { hovering = $0 }
+        .help("Double-click to play")
     }
 }

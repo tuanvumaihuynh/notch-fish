@@ -170,7 +170,9 @@ struct PeekView: View {
         let tint = Color(nsColor: NSColor(hex: style.palette.0))
         return HStack(spacing: 6) {
             Image(systemName: style.symbol).foregroundStyle(tint)
-            Text(style.title).foregroundStyle(.white.opacity(0.7))
+            Text(style.isPlaylist ? (MusicPlayer.shared.nowPlaying?.title ?? style.title) : style.title)
+                .lineLimit(1)
+                .foregroundStyle(.white.opacity(0.7))
             EQBars(color: tint, count: 3, maxHeight: 9, barWidth: 2)
         }
     }
