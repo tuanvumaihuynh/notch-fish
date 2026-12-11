@@ -3,14 +3,17 @@
 #   ./build.sh          release build + bundle
 #   ./build.sh run      ...and (re)launch it
 #   ./build.sh debug    debug build (enables DEBUG menu items)
+#   ./build.sh dist     universal (arm64+x86_64) release build + build/NotchFish-<version>.zip to share
 set -euo pipefail
 cd "$(dirname "$0")"
 
 CONFIG=release
 [[ "${1:-}" == "debug" || "${2:-}" == "debug" ]] && CONFIG=debug
 
-swift build -c "$CONFIG"
-BIN="$(swift build -c "$CONFIG" --show-bin-path)/NotchFish"
+ARCHS=()
+[[ "${1:-}" == "dist" ]] && ARCHS=(--arch arm64 --arch x86_64)
+swift build -c "$CONFIG" ${ARCHS[@]+"${ARCHS[@]}"}
+BIN="$(swift build -c "$CONFIG" ${ARCHS[@]+"${ARCHS[@]}"} --show-bin-path)/NotchFish"
 
 APP=build/NotchFish.app
 mkdir -p build
@@ -50,6 +53,14 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 PLIST
 codesign --force -s - "$APP" >/dev/null
 echo "Built $APP ($CONFIG)"
+
+if [[ "${1:-}" == "dist" ]]; then
+  VER=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$APP/Contents/Info.plist")
+  ZIP="build/NotchFish-$VER.zip"
+  rm -f "$ZIP"
+  ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+  echo "Packaged $ZIP ($(du -h "$ZIP" | cut -f1))"
+fi
 
 if [[ "${1:-}" == "run" || "${2:-}" == "run" ]]; then
   pkill -x NotchFish 2>/dev/null || true
