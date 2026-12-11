@@ -11,7 +11,7 @@ enum SFX: Hashable {
     case miss              // soft splash
     case coin              // upgrade bought
     case click             // generic UI click
-    case focusStart        // warm rising bell: focus session begins
+    case focusStart        // warm rising bell (unused since Pomodoro was dropped; kept for future use)
     case focusEnd          // longer warm bell phrase: focus session done
     case breakEnd          // gentle two-note: break is over
 }
@@ -39,7 +39,7 @@ final class Sound {
         AppSettings.shared.$sfxVolume
             .sink { [weak self] v in self?.applyVolume(v) }
             .store(in: &cancellables)
-        // Bring up the soundscape controller once Sound exists (it listens to settings & the focus timer).
+        // Bring up the music controller once Sound exists (it listens to settings).
         DispatchQueue.main.async { _ = Ambience.shared }
     }
 

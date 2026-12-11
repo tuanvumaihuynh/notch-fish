@@ -5,6 +5,9 @@ import Foundation
 struct StereoLoop {
     var l: [Float]
     var r: [Float]
+    /// 0...1 intensity curve sampled at `AmbienceSynth.energyRate` frames per second over the loop
+    /// (drives visuals: rain swells, cricket activity, lo-fi groove).
+    var energy: [Float] = []
     var count: Int { l.count }
     init(count: Int) { l = [Float](repeating: 0, count: count); r = l }
 }
@@ -197,25 +200,74 @@ enum AmbienceSynth {
 
     @inline(__always) static func midi(_ m: Double) -> Double { 440 * pow(2, (m - 69) / 12) }
 
+    // MARK: Energy curves
+
+    static let energyRate = 30.0
+
+    /// Smoothed RMS envelope of (l, r) over the first `n` samples, normalized so the 95th percentile ≈ 1.
+    /// `floor` keeps a minimum so visuals never go fully dead while audible.
+    static func envelope(_ l: [Float], _ r: [Float], n: Int, attack: Double = 0.05, release: Double = 0.35,
+                         floor: Float = 0.15) -> [Float] {
+        let hop = Int(sr / energyRate)
+        let frames = max(1, n / hop)
+        var raw = [Float](repeating: 0, count: frames)
+        for f in 0..<frames {
+            var acc: Float = 0
+            let a = f * hop
+            for i in a..<min(n, a + hop) { acc += l[i] * l[i] + r[i] * r[i] }
+            raw[f] = sqrtf(acc / Float(2 * hop))
+        }
+        // One-pole attack/release smoothing, run twice around the loop so it's seamless.
+        let ka = Float(exp(-1 / (attack * energyRate))), kr = Float(exp(-1 / (release * energyRate)))
+        var y: Float = raw.last ?? 0
+        var out = raw
+        for pass in 0..<2 {
+            for f in 0..<frames {
+                let k = raw[f] > y ? ka : kr
+                y = raw[f] + (y - raw[f]) * k
+                if pass == 1 { out[f] = y }
+            }
+        }
+        let sorted = out.sorted()
+        let ref = max(1e-6, sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))])
+        return out.map { min(1, floor + (1 - floor) * min(1, $0 / ref)) }
+    }
+
     // MARK: - Lo-fi
 
     private struct Chord { let bass: Int; let a: [Int]; let b: [Int] }
 
+    /// Loop length in seconds per style (lo-fi tempo is fixed so visuals can sync to it).
+    static let lofiBPM = 76.0
+
     static func lofi() -> StereoLoop {
-        let bpm = 76.0
+        let bpm = lofiBPM
         let beat = 60 / bpm
-        let bars = 16
+        let sectionBars = 16
+        let bars = sectionBars * 2          // A (16) + B (16) ≈ 101s before it repeats
         let seconds = beat * 4 * Double(bars)
         let n = Int(seconds * sr)
         var rng = DRNG(0x10F1)
 
-        // F major: Gm9 – C13 – Fmaj9 – Dm9 (ii–V–I–vi), turnaround A7(b9) on the last bar.
+        // Section A, F major: Gm9 – C13 – Fmaj9 – Dm9 (ii–V–I–vi), turnaround A7(b9) → deceptive into B.
         let gm9 = Chord(bass: 43, a: [58, 62, 65, 69], b: [62, 65, 69, 70])
         let c13 = Chord(bass: 36, a: [58, 64, 69, 74], b: [64, 69, 70, 74])
         let fmaj9 = Chord(bass: 41, a: [57, 60, 64, 67], b: [64, 67, 69, 72])
         let dm9 = Chord(bass: 38, a: [53, 57, 60, 64], b: [64, 65, 69, 72])
         let a7b9 = Chord(bass: 45, a: [55, 61, 64, 70], b: [61, 64, 67, 70])
-        let prog = [gm9, c13, fmaj9, dm9]
+        // Section B: Bbmaj9 – Am9 – Gm9 – C9sus4, last bar C13 back into A.
+        let bbmaj9 = Chord(bass: 46, a: [57, 60, 62, 65], b: [62, 65, 69, 72])
+        let am9 = Chord(bass: 45, a: [55, 60, 64, 67], b: [60, 64, 67, 71])
+        let c9sus = Chord(bass: 36, a: [58, 62, 65, 67], b: [62, 65, 67, 70])
+        let progA = [gm9, c13, fmaj9, dm9]
+        let progB = [bbmaj9, am9, gm9, c9sus]
+
+        func chordAt(_ bar: Int) -> Chord {
+            let inB = bar >= sectionBars
+            let local = bar % sectionBars
+            if local == sectionBars - 1 { return inB ? c13 : a7b9 }
+            return (inB ? progB : progA)[local % 4]
+        }
 
         var keys = StereoLoop(count: n)
         var bass = [Float](repeating: 0, count: n)
@@ -229,16 +281,18 @@ enum AmbienceSynth {
         }
 
         for bar in 0..<bars {
+            let inB = bar >= sectionBars
             let cycle = bar / 4
-            let chord = bar == bars - 1 ? a7b9 : prog[bar % 4]
+            let chord = chordAt(bar)
             let voicing = (cycle % 2 == 0) ? chord.a : chord.b
 
-            // Chord rhythm varies per cycle.
+            // Chord rhythm varies per cycle; B is a little more syncopated.
             let hits: [(Double, Double)]   // (beat, duration in beats)
-            switch (cycle + bar) % 3 {
+            switch (cycle + bar + (inB ? 1 : 0)) % (inB ? 4 : 3) {
             case 0: hits = [(0, 3.7)]
             case 1: hits = [(0, 1.4), (2.5, 1.4)]
-            default: hits = [(0, 2.3), (3.5, 0.6)]
+            case 2: hits = [(0, 2.3), (3.5, 0.6)]
+            default: hits = [(0.5, 1.8), (2.5, 1.2)]
             }
             for (hb, hd) in hits {
                 let vel = Float(rng.range(0.55, 0.75)) * (hb == 0 ? 1 : 0.8)
@@ -249,15 +303,15 @@ enum AmbienceSynth {
                 }
             }
 
-            // Sparse melody noodle on alternating bars (F major pentatonic, upper register).
-            if bar % 2 == 1 && rng.chance(0.75) {
-                let scale = [72, 74, 76, 79, 81, 84]
+            // Melody noodle (F major pentatonic). A: sparse, alternating bars. B: a bit chattier, lower.
+            if (inB ? bar % 2 == 0 || rng.chance(0.4) : bar % 2 == 1) && rng.chance(0.75) {
+                let scale = inB ? [67, 69, 72, 74, 76, 79] : [72, 74, 76, 79, 81, 84]
                 var pos = [0.5, 1.0, 1.5, 2.0, 2.5][Int(rng.uni() * 3)]
-                let count = 2 + Int(rng.uni() * 3)
+                let count = 2 + Int(rng.uni() * (inB ? 4 : 3))
                 var idx = Int(rng.uni() * Double(scale.count))
                 for _ in 0..<count where pos < 3.75 {
                     rhodes(&keys, at: t(bar, pos), dur: 0.9 * beat, midi: Double(scale[idx]),
-                           vel: Float(rng.range(0.32, 0.45)), pan: 0.2, n: n)
+                           vel: Float(rng.range(0.32, 0.45)), pan: inB ? -0.15 : 0.2, n: n)
                     idx = max(0, min(scale.count - 1, idx + [-2, -1, 1, 2][Int(rng.uni() * 4)]))
                     pos += [0.5, 1.0][Int(rng.uni() * 2)]
                 }
@@ -268,21 +322,27 @@ enum AmbienceSynth {
             bassNote(&bass, at: t(bar, 0), dur: 1.7 * beat, midi: root, vel: 0.9, n: n)
             bassNote(&bass, at: t(bar, 2.5), dur: 0.9 * beat, midi: root + (rng.chance(0.5) ? 7 : 12), vel: 0.6, n: n)
             if rng.chance(0.45) {
-                let next = Double((bar == bars - 1 ? gm9 : (bar == bars - 2 ? a7b9 : prog[(bar + 1) % 4])).bass)
+                let next = Double(chordAt((bar + 1) % bars).bass)
                 bassNote(&bass, at: t(bar, 3.5), dur: 0.45 * beat, midi: next + (rng.chance(0.5) ? 1 : -1), vel: 0.5, n: n)
             }
 
-            // Drums: muffled boom-bap.
+            // Drums: muffled boom-bap (A) / laid-back with ghost kicks and open-ish hats (B).
             kick(&drums, at: t(bar, 0), vel: 1.0, n: n)
-            kick(&drums, at: t(bar, 2.5), vel: 0.75, n: n)
-            if rng.chance(0.3) { kick(&drums, at: t(bar, 1.75), vel: 0.45, n: n) }
-            rim(&drums, at: t(bar, 1) + 0.012, vel: 0.85, rng: &rng, n: n)
-            rim(&drums, at: t(bar, 3) + 0.012, vel: 0.85, rng: &rng, n: n)
+            if inB {
+                kick(&drums, at: t(bar, 2.0), vel: 0.6, n: n)
+                if rng.chance(0.5) { kick(&drums, at: t(bar, 2.5), vel: 0.55, n: n) }
+            } else {
+                kick(&drums, at: t(bar, 2.5), vel: 0.75, n: n)
+                if rng.chance(0.3) { kick(&drums, at: t(bar, 1.75), vel: 0.45, n: n) }
+            }
+            rim(&drums, at: t(bar, 1) + 0.012, vel: inB ? 0.7 : 0.85, rng: &rng, n: n)
+            rim(&drums, at: t(bar, 3) + 0.012, vel: inB ? 0.7 : 0.85, rng: &rng, n: n)
             for e in 0..<8 {
                 let pos = Double(e) * 0.5
-                if rng.chance(0.12) { continue }
+                if rng.chance(inB ? 0.2 : 0.12) { continue }
                 let accent: Float = e % 2 == 0 ? 0.55 : 0.32
-                hat(&drums, at: t(bar, pos), vel: accent * Float(rng.range(0.8, 1.1)), rng: &rng, n: n)
+                hat(&drums, at: t(bar, pos), vel: accent * Float(rng.range(0.8, 1.1)), rng: &rng, n: n,
+                    decay: inB && e % 2 == 1 ? 0.045 : 0.022)
             }
             if bar % 8 == 7 {   // small fill
                 rim(&drums, at: t(bar, 3.5), vel: 0.4, rng: &rng, n: n)
@@ -376,6 +436,7 @@ enum AmbienceSynth {
         looped(&mix.r) { hr.process(mr.process($0)) }
 
         finish(&mix, rms: targetRMS(.lofi))
+        mix.energy = envelope(mix.l, mix.r, n: n, attack: 0.02, release: 0.25, floor: 0.35)
         return mix
     }
 
@@ -455,12 +516,13 @@ enum AmbienceSynth {
         }
     }
 
-    private static func hat(_ b: inout StereoLoop, at t0: Double, vel: Float, rng: inout DRNG, n: Int) {
-        let start = Int(t0 * sr), len = Int(0.07 * sr)
+    private static func hat(_ b: inout StereoLoop, at t0: Double, vel: Float, rng: inout DRNG, n: Int,
+                            decay: Double = 0.022) {
+        let start = Int(t0 * sr), len = Int(decay * 3.2 * sr)
         var hp = Biquad(.highpass, 6500, q: 0.8)
         for i in 0..<len {
             let tt = Double(i) / sr
-            let v = hp.process(rng.bi()) * Float(exp(-tt / 0.022)) * vel * 0.16
+            let v = hp.process(rng.bi()) * Float(exp(-tt / decay)) * vel * 0.16
             let idx = (start + i) % n
             b.l[idx] += v * 0.7; b.r[idx] += v
         }
@@ -517,49 +579,68 @@ enum AmbienceSynth {
 
         var out = crossfadeLoop(b, n: n, x: x)
         finish(&out, rms: targetRMS(.rain))
+        out.energy = envelope(out.l, out.r, n: n, attack: 0.3, release: 0.8, floor: 0.4)
         return out
     }
 
     // MARK: - Night pond
 
-    static func pond() -> StereoLoop {
-        let seconds = 48.0, fade = 3.0
-        let n = Int(seconds * sr), x = Int(fade * sr), total = n + x
-        var rng = DRNG(0x90D)
-        var b = StereoLoop(count: total)
+    static let pondSeconds = 48.0
+    static let pondFade = 3.0
 
-        // Water lapping: low-passed brown-ish noise, amplitude rocked by slow waves.
+    /// Individual pond layers (unmixed, unnormalized, length = loop + crossfade tail). Exposed for QA.
+    static func pondLayers() -> [(name: String, loop: StereoLoop)] {
+        let n = Int(pondSeconds * sr), x = Int(pondFade * sr), total = n + x
+        var rng = DRNG(0x90D)
+
+        // Water lapping: low-passed noise, amplitude rocked by slow waves.
+        // The raw random-walk bed has a big crest factor (rare spikes + lap swells = audible "whomp"),
+        // so it is level-flattened by an envelope follower (AGC) and gently saturated before shaping.
+        var water = StereoLoop(count: total)
         var bl: Float = 0, br: Float = 0
         var wl = Biquad(.lowpass, 520, q: 0.7), wr = Biquad(.lowpass, 560, q: 0.7)
         let ph = (0..<6).map { _ in rng.range(0, 6.28) }
+        var envL: Float = 0.3, envR: Float = 0.3
+        let att = Float(exp(-1 / (0.012 * sr))), rel = Float(exp(-1 / (0.25 * sr)))
+        @inline(__always) func agc(_ x: Float, _ env: inout Float) -> Float {
+            let a = abs(x)
+            env = a > env ? a + (env - a) * att : a + (env - a) * rel
+            return tanhf(x / max(env, 0.05) * 0.45) // ≈ unit-level bed, peaks rounded off
+        }
         for i in 0..<total {
             let tt = Double(i) / sr
             bl = bl * 0.97 + rng.bi() * 0.2
             br = br * 0.97 + rng.bi() * 0.2
             func lap(_ a: Double, _ b: Double, _ c: Double) -> Float {
                 let s = 0.5 * sin(2 * .pi * 0.17 * tt + a) + 0.35 * sin(2 * .pi * 0.29 * tt + b) + 0.25 * sin(2 * .pi * 0.43 * tt + c)
-                return Float(0.4 + 0.6 * pow(max(0, s), 1.5))
+                return Float(0.45 + 0.55 * pow(max(0, s), 1.5))
             }
-            b.l[i] = wl.process(bl) * lap(ph[0], ph[1], ph[2]) * 0.9
-            b.r[i] = wr.process(br) * lap(ph[3], ph[4], ph[5]) * 0.9
+            water.l[i] = agc(wl.process(bl), &envL) * lap(ph[0], ph[1], ph[2]) * 0.5
+            water.r[i] = agc(wr.process(br), &envR) * lap(ph[3], ph[4], ph[5]) * 0.5
         }
 
-        // Occasional plips.
-        var pos = 0
+        // Occasional plips: a damped sine "drop" with a soft attack (a raw noise burst into a
+        // high-Q band-pass rang too hot and clicked).
+        var plips = StereoLoop(count: total)
+        var pos = Int(rng.range(1.5, 4.5) * sr)
         while pos < total {
-            pos += Int(rng.range(1.5, 4.5) * sr)
-            var bp = Biquad(.bandpass, rng.range(700, 1500), q: 9)
-            let pan = Float(rng.uni()), amp = Float(rng.range(0.05, 0.12))
-            for k in 0..<Int(0.12 * sr) {
+            let f = rng.range(700, 1500)
+            let pan = Float(rng.uni()), amp = Float(rng.range(0.03, 0.07))
+            let len = Int(0.14 * sr)
+            for k in 0..<len {
                 let idx = pos + k
                 if idx >= total { break }
-                let exc: Float = k < 4 ? rng.bi() * 3 : 0
-                let v = bp.process(exc) * amp * Float(exp(-Double(k) / sr / 0.03))
-                b.l[idx] += v * (1 - pan); b.r[idx] += v * pan
+                let tt = Double(k) / sr
+                let att = min(1, tt / 0.004)
+                let glide = f * (1 + 0.35 * exp(-tt / 0.02))     // tiny upward "bloop" pitch drop
+                let v = Float(sin(2 * .pi * glide * tt) * att * exp(-tt / 0.03)) * amp
+                plips.l[idx] += v * (1 - pan); plips.r[idx] += v * pan
             }
+            pos += Int(rng.range(1.5, 4.5) * sr)
         }
 
         // Crickets: short pulse trains on a high carrier, each with its own rhythm and pauses.
+        var crickets = StereoLoop(count: total)
         for c in 0..<3 {
             let carrier = [4300.0, 4750.0, 5200.0][c]
             let pan = Float([0.2, 0.75, 0.5][c])
@@ -575,7 +656,7 @@ enum AmbienceSynth {
                         if idx >= total { break }
                         let e = sin(Double.pi * Double(k) / Double(len))
                         let v = Float(sin(2 * .pi * carrier * Double(k) / sr) * e * e) * amp
-                        b.l[idx] += v * (1 - pan); b.r[idx] += v * pan
+                        crickets.l[idx] += v * (1 - pan); crickets.r[idx] += v * pan
                     }
                 }
                 tpos += rng.range(0.8, 1.3)
@@ -584,6 +665,7 @@ enum AmbienceSynth {
         }
 
         // Frogs: rare, soft low croaks.
+        var frogs = StereoLoop(count: total)
         var ft = rng.range(2, 6)
         while ft < Double(total) / sr {
             let croaks = 2 + Int(rng.uni() * 2)
@@ -602,13 +684,14 @@ enum AmbienceSynth {
                     let saw = Float(2 * (phase - floor(phase)) - 1)
                     let env = Float(sin(Double.pi * tt))
                     let v = (f1.process(saw) * 0.8 + f2.process(saw) * 0.4) * env * 0.045
-                    b.l[idx] += v * (1 - pan); b.r[idx] += v * pan
+                    frogs.l[idx] += v * (1 - pan); frogs.r[idx] += v * pan
                 }
             }
             ft += rng.range(7, 16)
         }
 
         // Gentle wind: sweeping band-pass noise, very low.
+        var wind = StereoLoop(count: total)
         var wbl = Biquad(.bandpass, 450, q: 0.8), wbr = Biquad(.bandpass, 450, q: 0.8)
         for i in 0..<total {
             if i % 256 == 0 {
@@ -618,8 +701,19 @@ enum AmbienceSynth {
             }
             let tt = Double(i) / sr
             let a = Float(0.25 + 0.75 * pow(max(0, sin(2 * .pi * tt / 26)), 3)) * 0.12
-            b.l[i] += wbl.process(rng.bi()) * a
-            b.r[i] += wbr.process(rng.bi()) * a
+            wind.l[i] = wbl.process(rng.bi()) * a
+            wind.r[i] = wbr.process(rng.bi()) * a
+        }
+
+        return [("water", water), ("plips", plips), ("crickets", crickets), ("frogs", frogs), ("wind", wind)]
+    }
+
+    static func pond() -> StereoLoop {
+        let n = Int(pondSeconds * sr), x = Int(pondFade * sr), total = n + x
+        let layers = pondLayers()
+        var b = StereoLoop(count: total)
+        for (_, layer) in layers {
+            for i in 0..<total { b.l[i] += layer.l[i]; b.r[i] += layer.r[i] }
         }
 
         // A little air.
@@ -631,6 +725,11 @@ enum AmbienceSynth {
 
         var out = crossfadeLoop(b, n: n, x: x)
         finish(&out, rms: targetRMS(.pond))
+        // Visual energy follows cricket activity (fireflies blink with the chirps).
+        if let c = layers.first(where: { $0.name == "crickets" })?.loop {
+            let cl = crossfadeLoop(c, n: n, x: x)
+            out.energy = envelope(cl.l, cl.r, n: n, attack: 0.01, release: 0.18, floor: 0.2)
+        }
         return out
     }
 }

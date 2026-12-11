@@ -1,9 +1,9 @@
 import AVFoundation
 import Combine
 
-/// Background soundscape (lo-fi / rain / night pond), all procedurally generated.
-/// Decides on its own whether to play: soundOn && style != .off && (ambienceAlways || focusing).
-/// Reacts live to settings and the focus timer with smooth fades.
+/// Background music (lo-fi / rain / night pond), all procedurally generated.
+/// Decides on its own whether to play: soundOn && musicPlaying && style != .off.
+/// Reacts live to settings with smooth fades, and publishes timing to `MusicSync` for visuals.
 final class Ambience {
     static let shared = Ambience()
 
@@ -18,6 +18,8 @@ final class Ambience {
     private var current: Int?               // index of the player that carries `wanted`
     private var wanted: AmbienceStyle?      // what should be audible right now
     private var cache: [AmbienceStyle: AVAudioPCMBuffer] = [:]
+    private var energyCurves: [AmbienceStyle: [Float]] = [:]
+    private var syncTimer: Timer?
     private var generating: Set<AmbienceStyle> = []
     private let genQueue = DispatchQueue(label: "notchfish.ambience.gen", qos: .utility)
 
@@ -46,26 +48,14 @@ final class Ambience {
         let s = settings
         Publishers.MergeMany(
             s.$ambienceStyle.map { _ in () }.eraseToAnyPublisher(),
-            s.$ambienceAlways.map { _ in () }.eraseToAnyPublisher(),
-            s.$soundOn.map { _ in () }.eraseToAnyPublisher(),
-            FocusTimer.shared.$mode.map { _ in () }.eraseToAnyPublisher(),
-            FocusTimer.shared.$paused.map { _ in () }.eraseToAnyPublisher()
+            s.$musicPlaying.map { _ in () }.eraseToAnyPublisher(),
+            s.$soundOn.map { _ in () }.eraseToAnyPublisher()
         )
         .receive(on: DispatchQueue.main)
         .sink { [weak self] in self?.refresh() }
         .store(in: &cancellables)
 
-        FocusTimer.shared.on { [weak self] e in
-            DispatchQueue.main.async {
-                switch e {
-                case .started(.focus): Sound.shared.play(.focusStart)
-                case .finished(.focus): Sound.shared.play(.focusEnd)
-                case .finished(.shortBreak), .finished(.longBreak): Sound.shared.play(.breakEnd)
-                default: break
-                }
-                self?.refresh()
-            }
-        }
+        MusicSync.shared.position = { [weak self] in self?.musicPosition() ?? 0 }
 
         hub.onConfigurationChange { [weak self] in self?.recoverFromConfigChange() }
         DispatchQueue.main.async { [weak self] in self?.refresh() }
@@ -82,6 +72,11 @@ final class Ambience {
         refresh()
     }
 
+    /// Play/pause the music (persists in settings; the Combine observer refreshes playback).
+    func togglePlay() {
+        settings.musicPlaying.toggle()
+    }
+
     /// Audition a style for a few seconds, then fall back to whatever should be playing.
     func preview(_ style: AmbienceStyle) {
         guard style != .off else { return }
@@ -95,8 +90,7 @@ final class Ambience {
     /// Re-evaluate whether (and what) to play.
     func refresh() {
         guard Thread.isMainThread else { DispatchQueue.main.async { self.refresh() }; return }
-        let shouldPlay = enabled && settings.soundOn && settings.ambienceStyle != .off
-            && (settings.ambienceAlways || FocusTimer.shared.isFocusing)
+        let shouldPlay = enabled && settings.soundOn && settings.musicPlaying && settings.ambienceStyle != .off
         let desired: AmbienceStyle? = settings.soundOn ? (previewStyle ?? (shouldPlay ? settings.ambienceStyle : nil)) : nil
         transition(to: desired)
     }
@@ -138,6 +132,7 @@ final class Ambience {
         targets[idx] = 1
         current = idx
         startFade()
+        updateSync()
         if style == previewStyle { schedulePreviewEnd() }
     }
 
@@ -175,11 +170,75 @@ final class Ambience {
             if !busy {
                 timer.invalidate()
                 self.fadeTimer = nil
+                self.updateSync()
                 if !self.isPlaying { self.hub.scheduleIdle(after: 1) }
             }
         }
         RunLoop.main.add(t, forMode: .common)
         fadeTimer = t
+    }
+
+    // MARK: MusicSync
+
+    /// The player whose music visuals should follow: the one fading in / holding, else the loudest.
+    private var syncPlayer: Int? {
+        if let c = current, players[c].isPlaying { return c }
+        let live = players.indices.filter { players[$0].isPlaying && gains[$0] > 0 }
+        return live.max { gains[$0] < gains[$1] }
+    }
+
+    /// Seconds into the current loop's musical timeline (beat 0 = loop start = first downbeat),
+    /// compensated for output latency and interpolated between render cycles.
+    private func musicPosition() -> Double {
+        guard let i = syncPlayer, let st = playerStyle[i], let buf = cache[st] else { return 0 }
+        let p = players[i]
+        guard let nt = p.lastRenderTime, let pt = p.playerTime(forNodeTime: nt) else { return 0 }
+        let len = Int64(buf.frameLength)
+        guard len > 0 else { return 0 }
+        var frames = Double(pt.sampleTime)
+        if nt.isHostTimeValid {
+            let now = AVAudioTime.seconds(forHostTime: mach_absolute_time())
+            let rendered = AVAudioTime.seconds(forHostTime: nt.hostTime)
+            frames += max(0, min(0.1, now - rendered)) * pt.sampleRate
+        }
+        let latency = hub.engine.outputNode.presentationLatency
+        frames -= latency * pt.sampleRate
+        var m = frames.truncatingRemainder(dividingBy: Double(len))
+        if m < 0 { m += Double(len) }
+        return m / pt.sampleRate
+    }
+
+    static func bpm(for style: AmbienceStyle) -> Double {
+        switch style {
+        case .lofi: return AmbienceSynth.lofiBPM
+        case .rain: return 60
+        case .pond: return 57     // ≈ average cricket chirp-train rate (one every ~1.05s)
+        case .off: return 60
+        }
+    }
+
+    /// Update MusicSync (style/bpm/energy) ~30×/s while anything is audible; idle otherwise.
+    private func updateSync() {
+        let sync = MusicSync.shared
+        guard let i = syncPlayer, let st = playerStyle[i], gains[i] > 0 || targets[i] > 0 else {
+            sync.style = nil
+            sync.energy = 0
+            syncTimer?.invalidate(); syncTimer = nil
+            return
+        }
+        if sync.style != st { sync.style = st; sync.bpm = Ambience.bpm(for: st) }
+        let fade = Double(players[i].volume)
+        var curve: Double = 1
+        if let e = energyCurves[st], !e.isEmpty {
+            let f = Int(musicPosition() * AmbienceSynth.energyRate) % e.count
+            curve = Double(e[max(0, f)])
+        }
+        sync.energy = max(0, min(1, fade * curve))
+        if syncTimer == nil {
+            let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in self?.updateSync() }
+            RunLoop.main.add(t, forMode: .common)
+            syncTimer = t
+        }
     }
 
     private func applyVolume(_ v: Double) {
@@ -194,6 +253,7 @@ final class Ambience {
             players[i].volume = 0
         }
         current = nil
+        updateSync()
         refresh()
     }
 
@@ -214,8 +274,10 @@ final class Ambience {
                 // Keep memory bounded: the current style plus the most recent other one.
                 if self.cache.count >= 2, let evict = self.cache.keys.first(where: { $0 != self.wanted && $0 != style }) {
                     self.cache[evict] = nil
+                    self.energyCurves[evict] = nil
                 }
                 self.cache[style] = buf
+                self.energyCurves[style] = loop.energy
                 let cbs = self.pendingDone.removeValue(forKey: style) ?? []
                 cbs.forEach { $0(buf) }
             }
