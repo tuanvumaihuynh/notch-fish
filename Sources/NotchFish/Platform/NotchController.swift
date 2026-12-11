@@ -257,7 +257,10 @@ final class NotchController {
         } else {
             hasNotch = false
             notchWidth = 0
-            stripHeight = menuBar > 0 ? min(menuBar, 40) : 24
+            // Same height as a MacBook notch strip, so the fisher is the same size on every screen
+            // (an external menu bar is only ~24pt, which shrank the fisher). The island just hangs a bit
+            // below the menu bar, like a notch does.
+            stripHeight = max(32, min(menuBar, 40))
             collapsedShape = IslandShape(width: 420, height: stripHeight, bottomRadius: stripHeight / 2, ear: 5)
             expandedShape = IslandShape(width: 560, height: stripHeight + Self.peekHeight, bottomRadius: 24, ear: 10)
             celebrateShape = IslandShape(width: 660, height: stripHeight + Self.celebrateHeight, bottomRadius: 30, ear: 12)
