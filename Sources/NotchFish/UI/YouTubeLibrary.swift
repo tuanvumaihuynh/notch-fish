@@ -92,6 +92,7 @@ struct YouTubeLibraryView: View {
                 }
             }
             Spacer(minLength: 8)
+            AccountRow()
             DownloadsBar(compact: true)
         }
         .padding(10)
@@ -259,5 +260,35 @@ struct TrackMenu: View {
         }
         Divider()
         Button("Remove from List", role: .destructive) { music.remove(track) }
+    }
+}
+
+/// Opt-in: let yt-dlp use the YouTube login from a browser, so Mixes match yours and private playlists load.
+struct AccountRow: View {
+    @ObservedObject private var music = MusicPlayer.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Image(systemName: "person.crop.circle").font(.system(size: 11)).foregroundStyle(Theme.tertiary)
+                Text("YouTube login from").font(Theme.label(11, .regular)).foregroundStyle(Theme.tertiary)
+                Picker("", selection: $music.ytBrowser) {
+                    ForEach(YTDLP.browsers, id: \.id) { Text($0.name).tag($0.id) }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
+                .controlSize(.small)
+            }
+            Text(music.ytBrowser.isEmpty
+                 ? "Off: Mixes are YouTube's generic version, not your personal one."
+                 : "yt-dlp reads your YouTube cookies from this browser, only on this Mac. macOS may ask for Keychain access.")
+                .font(Theme.label(10, .regular))
+                .foregroundStyle(Theme.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.04)))
+        .help("Mixes (playlists YouTube makes for you) differ per account. With a login, the Mix you add matches yours more closely and private playlists work.")
     }
 }

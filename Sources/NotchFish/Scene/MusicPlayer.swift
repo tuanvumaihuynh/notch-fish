@@ -34,6 +34,8 @@ final class MusicPlayer: ObservableObject {
     /// Keys being downloaded right now (playing, prefetch, or "Download" from the menu).
     @Published private(set) var downloading: Set<String> = []
     /// Max size of the download cache, in MB (oldest-played songs are removed past this).
+    /// Browser whose YouTube login yt-dlp uses ("" = none). Off by default.
+    @Published var ytBrowser: String = "" { didSet { d.set(ytBrowser, forKey: "music.ytBrowser") } }
     @Published var cacheLimitMB: Int = 1000 {
         didSet { d.set(cacheLimitMB, forKey: "music.cacheLimitMB"); YTDLP.trimCache(); refreshDownloads() }
     }
@@ -52,6 +54,7 @@ final class MusicPlayer: ObservableObject {
         links = load("music.links")
         d.register(defaults: ["music.cacheLimitMB": 1000])
         cacheLimitMB = d.integer(forKey: "music.cacheLimitMB")
+        ytBrowser = d.string(forKey: "music.ytBrowser") ?? ""
         ytdlpInstalled = YTDLP.binary() != nil
         refreshDownloads()
         AppSettings.shared.$ambienceVolume.sink { [weak self] v in
@@ -463,6 +466,12 @@ enum YTDLP {
         var errorDescription: String? { message }
     }
 
+    /// Browsers yt-dlp can read a YouTube login from ("" = don't use any login).
+    static let browsers: [(id: String, name: String)] = [
+        ("", "Off"), ("chrome", "Chrome"), ("safari", "Safari"), ("firefox", "Firefox"),
+        ("brave", "Brave"), ("edge", "Edge"), ("vivaldi", "Vivaldi"), ("opera", "Opera"),
+    ]
+
     static var ownCopy: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("NotchFish/bin/yt-dlp")
@@ -500,7 +509,8 @@ enum YTDLP {
     /// Expand a link into tracks (one video, or every entry of a playlist). Titles only; no stream URLs yet.
     static func list(_ link: String, _ done: @escaping (Result<[Track], Error>) -> Void) {
         let isPlaylist = URLComponents(string: link)?.queryItems?.contains { $0.name == "list" } ?? false
-        var args = ["--flat-playlist", "--no-warnings", "--ignore-errors",
+        let isMix = URLComponents(string: link)?.queryItems?.first(where: { $0.name == "list" })?.value?.hasPrefix("RD") ?? false
+        var args = ["--flat-playlist", "--no-warnings", "--ignore-errors", "--playlist-end", isMix ? "50" : "2000",
                     "--print", "%(playlist_title|)s\t%(title)s\t%(webpage_url,url)s"]
         if !isPlaylist { args.append("--no-playlist") }
         async(args + [link]) { r in
@@ -538,11 +548,9 @@ enum YTDLP {
         if c.path.hasPrefix("/shorts/") {
             return "https://www.youtube.com/watch?v=\(c.path.dropFirst("/shorts/".count))"
         }
-        var items = (c.queryItems ?? []).filter { $0.name == "v" || $0.name == "list" }
+        let items = (c.queryItems ?? []).filter { $0.name == "v" || $0.name == "list" }
         let hasVideo = items.contains { $0.name == "v" }
-        if hasVideo, let l = items.first(where: { $0.name == "list" })?.value, l.hasPrefix("RD") {
-            items.removeAll { $0.name == "list" }     // auto-generated Mix / Radio: endless, not a real playlist
-        }
+        // Mixes (list=RD…) only resolve together with a video: keep them as watch?v=…&list=RD…
         if c.path == "/playlist" || !hasVideo, let l = items.first(where: { $0.name == "list" })?.value {
             return "https://www.youtube.com/playlist?list=\(l)"
         }
@@ -622,7 +630,9 @@ enum YTDLP {
         guard let exe = binary() else { done(.failure(Failure(message: "YouTube helper not installed."))); return nil }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: exe)
-        p.arguments = args
+        // Opt-in: use the browser's YouTube login (personal Mixes, private / age-gated playlists).
+        let browser = UserDefaults.standard.string(forKey: "music.ytBrowser") ?? ""
+        p.arguments = browser.isEmpty ? args : ["--cookies-from-browser", browser] + args
         let out = Pipe(), err = Pipe()
         p.standardOutput = out
         p.standardError = err
