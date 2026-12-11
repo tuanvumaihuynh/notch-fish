@@ -24,10 +24,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupCamera()
         setupObservers()
 
-        // LEAD: wire — assign the audio hooks once Scene/Sound+Ambience exist:
-        //   AudioHooks.previewSFX = { Sound.shared.preview() }
-        //   AudioHooks.previewAmbience = { Ambience.shared.preview($0) }
-        //   AudioHooks.bootAmbience = { Ambience.shared.refresh() }
+        AudioHooks.previewSFX = { Sound.shared.preview() }
+        AudioHooks.previewAmbience = { Ambience.shared.preview($0) }
+        AudioHooks.bootAmbience = { _ = Sound.shared; Ambience.shared.start() }
         AudioHooks.bootAmbience?()
     }
 
