@@ -100,6 +100,16 @@ final class FishScene: SKScene {
     private var fidgetIn = Double.random(in: 6...14)
     private var shakeT: Double = 1
     private var shakeIn = Double.random(in: 15...30)
+    private var gridFidgets: [[SKTexture]] = []     // non-empty fidget clips (precomputed: no per-frame filtering)
+
+    // AI-art fisher (Gemini frames: character + dock + painted rod; the live line attaches at the painted tip)
+    private var art: ArtFrames?
+    private var artFrame: ArtFrame?
+    private var artScale: CGFloat = 0.5             // 64px → 32pt (native Retina pixels)
+    private var artIdle = 0
+    private var artIdleIn: Double = 1.8
+    private var artHopT: Double = 1                 // squash/hop fidget for skins without a fidget frame
+    private var artTip = CGPoint.zero
 
     // Ambient life & music
     private var fx: MusicFX!
@@ -108,6 +118,7 @@ final class FishScene: SKScene {
     private var jump: (t: Double, x: CGFloat, splashed: Bool)?
     private var jumpIn = Double.random(in: 20...45)
     private var music = MusicSnap()
+    private var world: WorldFX!
     private var waterlineBase: CGFloat = 0.7
 
     // MARK: Init
@@ -266,6 +277,7 @@ final class FishScene: SKScene {
 
         fx = MusicFX(parent: self)
         critter = Critter(parent: self)
+        world = WorldFX(parent: self)
     }
 
     private func layout() {
@@ -309,10 +321,21 @@ final class FishScene: SKScene {
         postR.position = CGPoint(x: dockX + dockW - 4, y: 0)
         lantern.position = CGPoint(x: dockX + 3, y: waterY + 7)
         lanternGlow.size = CGSize(width: 22, height: 22)
-        lanternGlow.position = lantern.position
 
         let fisherLeft = dockX + 4
         fisherCenterX = (fisherLeft + canvas.width * fpx / 2).rounded()
+        if let a = art {
+            // AI art: 64px → 32pt at native Retina resolution; the painted dock replaces ours. Lift the sprite
+            // off the strip bottom only as far as the tallest frame's head still fits (never clips).
+            let pxH = a.idle[0].pixels.height, pxW = a.idle[0].pixels.width
+            artScale = H >= pxH / 2 ? 0.5 : floor(H / pxH * 4) / 4
+            let top = a.all.map { $0.content.maxY }.max() ?? pxH
+            dockTop = max(0, min(1, ((H - top * artScale) * 2).rounded(.down) / 2))
+            let left = ((dockX - 2 - a.idle[0].content.minX * artScale) * 2).rounded() / 2
+            fisherCenterX = left + pxW * artScale / 2
+        }
+        for n in [dock, dockEdge, postL, postR] { n.isHidden = art != nil }
+        rod.isHidden = art != nil
         fisherX = fisherCenterX
         sizeFisher()
         fisher.position = CGPoint(x: fisherCenterX, y: dockTop)
@@ -321,6 +344,11 @@ final class FishScene: SKScene {
                        y: dockTop + (rh.y + 0.5) * fpx)
         let reach = min(44, max(18, (leftEnd - hand.x) * 0.42))
         rodTipRest = CGPoint(x: hand.x + reach, y: max(hand.y + 3, H - 3))
+        if let a = art {
+            rodTipRest = artTipPoint(a.idle[0], yScale: 1)
+            artTip = rodTipRest
+            lantern.position = CGPoint(x: fisherBox.minX + 1, y: waterY + 7)
+        }
         bobberRest = CGPoint(x: max(rodTipRest.x + 12, leftEnd - 14), y: waterY - 1)
         bobber.size = CGSize(width: 3 * px * 0.75, height: 4 * px * 0.75)
         bobberGlow.size = CGSize(width: 22, height: 22)
@@ -342,10 +370,12 @@ final class FishScene: SKScene {
 
         dim.size = CGSize(width: W, height: H)
         dimLabel.horizontalAlignmentMode = .left
-        dimLabel.position = CGPoint(x: fisherCenterX + canvas.width * fpx / 2 + 3, y: H - 7)
+        dimLabel.position = CGPoint(x: fisherBox.maxX + 3, y: H - 7)
         fx.layout(size: size, waterY: waterY, leftEdge: inset, rightStart: rightStart, slotX: slotCenter.x)
+        world.layout(size: size, waterY: waterY, leftEnd: leftEnd, rightStart: rightStart, fisherBox: fisherBox, bobber: bobberRest)
         jumper.size = CGSize(width: 8 * px * 0.6, height: 4 * px * 0.6)
         if castT >= 1 { bobberPos = bobberRest }
+        lanternGlow.position = lantern.position
         applyTimeOfDay(force: true)
     }
 
@@ -366,7 +396,18 @@ final class FishScene: SKScene {
 
     private func handle(_ e: GameEvent) {
         switch e {
-        case .bigCatch, .worldEventStarted, .worldEventEnded: break
+        case .bigCatch(let r):
+            // The notch does the big celebration; the strip adds a little cheer over the fisher.
+            let c = CGPoint(x: fisherBox.midX, y: min(size.height - 3, fisherBox.maxY - 2))
+            burst(at: c, color: r.species.rarity.nsColor, count: 12, speed: 18)
+            burst(at: c, color: NSColor(hex: 0xFFE08A), count: 8, speed: 12)
+            if art != nil { artHopT = 0 }
+        case .worldEventStarted(let e):
+            world.start(e)
+            CharacterAudio.shared.playEvent(e, tapped: nil)
+        case .worldEventEnded(let e, let tapped):
+            world.end(e, tapped: tapped)
+            CharacterAudio.shared.playEvent(e, tapped: tapped)
         case .skinChanged(let id):
             applySkin(id, animated: true)
         case .cast:
@@ -386,6 +427,7 @@ final class FishScene: SKScene {
             burst(at: CGPoint(x: bobberPos.x, y: waterY + 2), color: NSColor(hex: 0xFFD166), count: 22, speed: 26)
             floatText("×2", at: CGPoint(x: bobberPos.x, y: waterY + 7), color: NSColor(hex: 0xFFE08A), size: 9)
             Sound.shared.play(.luckyClaim)
+            CharacterAudio.shared.play(.luckyClaim, skin: skinID)
             Haptics.tap(.levelChange)
         case .caught(let r):
             startFlight(r)
@@ -492,16 +534,22 @@ final class FishScene: SKScene {
         updateFisher(dt, pulling: pulling || flight != nil)
         bobber.position = bobberPos
         bobberGlow.position = bobberPos
-        let tip = CGPoint(x: rodTipRest.x + tipOffset.dx, y: rodTipRest.y + tipOffset.dy)
-        drawRod(tip: tip, bend: -tipOffset.dy)
+        let tip: CGPoint
+        if art != nil {
+            tip = artTip   // the painted rod doesn't bend: the line must stay glued to its tip
+        } else {
+            tip = CGPoint(x: rodTipRest.x + tipOffset.dx, y: rodTipRest.y + tipOffset.dy)
+            drawRod(tip: tip, bend: -tipOffset.dy)
+        }
         drawLine(from: tip, to: CGPoint(x: bobberPos.x, y: bobberPos.y + 2))
 
         let calm = game.phaseKind == .waiting && castT >= 1 && flight == nil && hop == nil && !game.isPaused
         critter.update(dt: dt, time: time, tip: tip, night: lastNight ?? false, canLand: calm, sceneSize: size)
-        let canvas = SkinArt.canvas
-        let head = CGPoint(x: fisherCenterX + canvas.width * fpx * 0.4,
-                           y: min(size.height - 6, dockTop + canvas.height * fpx - 7))
+        let box = fisherBox
+        let head = CGPoint(x: box.minX + box.width * 0.9, y: min(size.height - 6, box.maxY - 7))
         fx.update(dt: dt, time: time, music: music, head: head)
+        if let e = game.activeEvent, world.event != e { world.start(e) }   // e.g. scene rebuilt mid-event
+        world.update(dt: dt, time: time, remaining: game.eventRemaining)
         updateJump(dt, calm: calm)
 
         updateHop(dt)
@@ -838,9 +886,9 @@ final class FishScene: SKScene {
         // Only real fast motion gets 60fps. Lingering particles (lucky motes, sparkles) are slow
         // drifters: 30fps is plenty — otherwise a 12s Lucky Bite would pin the strip at 60fps.
         let busy = castT < 1 || flight != nil || hop != nil
-        let biting = game.phaseKind == .hooking || game.phaseKind == .lucky || !live.isEmpty
+        let biting = game.phaseKind == .hooking || game.phaseKind == .lucky || !live.isEmpty || world.isBusy
         let lively = fx.rainMix > 0.05 || fx.lofiMix > 0.05 || critter.isFlying || jump != nil
-            || shakeT < 1 || fidget != nil
+            || shakeT < 1 || fidget != nil || artHopT < 1 || world.isLively
         let fps = busy ? 60 : (biting ? 30 : (lively ? 15 : 12))
         if fps != lastFPS, let v = view {
             lastFPS = fps
@@ -854,12 +902,18 @@ final class FishScene: SKScene {
         let resolved = Skins.byID[id] != nil ? id : Skins.defaultID
         skinID = resolved
         skin = SkinArt.frames(resolved)
+        gridFidgets = skin.fidgets.filter { !$0.isEmpty }
+        art = Assets.hasArt(resolved) ? ArtSkin.frames(resolved) : nil
+        artFrame = art?.idle.first
+        artIdle = 0
+        artHopT = 1
         breathIndex = 0
         fidget = nil
-        fisher.texture = skin.idle.first ?? skin.blink
+        fisher.texture = artFrame?.texture ?? skin.idle.first ?? skin.blink
+        fisher.yScale = 1
         if built { layout() } else { sizeFisher() }
         guard animated else { return }
-        let c = CGPoint(x: fisherCenterX, y: dockTop + SkinArt.canvas.height * fpx * 0.45)
+        let c = CGPoint(x: fisherBox.midX, y: fisherBox.minY + fisherBox.height * 0.45)
         burst(at: c, color: NSColor(white: 0.85, alpha: 1), count: 18, speed: 16)
         burst(at: c, color: NSColor(hex: 0xFFE08A), count: 8, speed: 24)
         fisher.removeAction(forKey: "swap")
@@ -868,7 +922,28 @@ final class FishScene: SKScene {
         Sound.shared.play(.click)
     }
 
+    /// Visible fisher bounds in scene points (art: opaque content; grid: the 14×14 canvas).
+    private var fisherBox: CGRect {
+        if let a = art, let f = a.idle.first {
+            let c = f.content
+            return CGRect(x: fisherCenterX + (c.minX - f.pixels.width / 2) * artScale, y: dockTop + c.minY * artScale,
+                          width: c.width * artScale, height: c.height * artScale)
+        }
+        let c = SkinArt.canvas
+        return CGRect(x: fisherCenterX - c.width * fpx / 2, y: dockTop, width: c.width * fpx, height: c.height * fpx)
+    }
+
+    private func artTipPoint(_ f: ArtFrame, yScale: CGFloat) -> CGPoint {
+        CGPoint(x: fisherCenterX + (f.tip.x - f.pixels.width / 2) * artScale,
+                y: fisher.position.y + f.tip.y * artScale * yScale)
+    }
+
     private func sizeFisher() {
+        if let f = artFrame {
+            let target = CGSize(width: f.pixels.width * artScale, height: f.pixels.height * artScale)
+            if fisher.size != target { fisher.size = target }
+            return
+        }
         guard let t = fisher.texture else { return }
         let s = t.size()
         let target = CGSize(width: s.width * fpx, height: s.height * fpx)
@@ -878,6 +953,7 @@ final class FishScene: SKScene {
     /// Breathing, blinks, fidgets, beat nods and the occasional rain shake.
     private func updateFisher(_ dt: Double, pulling: Bool) {
         let calm = !pulling && castT >= 1 && game.phaseKind == .waiting && !game.isPaused
+        if let a = art { updateArtFisher(dt, pulling: pulling, calm: calm, a); return }
 
         breathAcc += dt
         if breathAcc >= 0.8 { breathAcc = 0; breathIndex = (breathIndex + 1) % max(1, skin.idle.count) }
@@ -892,11 +968,12 @@ final class FishScene: SKScene {
             f.acc += dt
             if f.acc >= 0.16 { f.acc = 0; f.i += 1 }
             fidget = f.i < f.frames.count ? f : nil
-        } else if calm, let pick = skin.fidgets.filter({ !$0.isEmpty }).randomElement() {
+        } else if calm, let pick = gridFidgets.randomElement() {
             fidgetIn -= dt
             if fidgetIn <= 0 {
                 fidgetIn = fx.lofiMix > 0.5 ? Double.random(in: 12...28) : Double.random(in: 8...20)
                 fidget = (pick, 0, 0)
+                CharacterAudio.shared.play(.fidget, skin: skinID)
             }
         }
 
@@ -929,6 +1006,71 @@ final class FishScene: SKScene {
         let shakeX: CGFloat = shakeT < 1 ? (Int(shakeT * 12) % 2 == 0 ? 0.5 : -0.5) : 0
         let bob: CGFloat = nodding ? -0.5 : 0
         fisher.position = CGPoint(x: fisherCenterX + shakeX, y: dockTop + bob)
+    }
+
+    /// AI-art fisher: idle/idle_b alternate slowly, pull while hooking, a fidget frame (or a squash-hop)
+    /// now and then, a 1pt head nod on lo-fi beats. The line is re-anchored to each frame's painted tip.
+    private func updateArtFisher(_ dt: Double, pulling: Bool, calm: Bool, _ a: ArtFrames) {
+        artIdleIn -= dt
+        if artIdleIn <= 0 {
+            artIdle = (artIdle + 1) % a.idle.count
+            artIdleIn = artIdle == 0 ? Double.random(in: 1.6...3.2) : Double.random(in: 0.9...1.8)
+        }
+
+        if !calm { fidget = nil }
+        if var f = fidget {
+            f.acc += dt
+            let hold = f.frames.isEmpty ? 0.6 : 1.3
+            fidget = f.acc < hold ? f : nil
+            if f.frames.isEmpty && artHopT >= 1 { artHopT = 0 }
+        } else if calm {
+            fidgetIn -= dt
+            if fidgetIn <= 0 {
+                fidgetIn = fx.lofiMix > 0.5 ? Double.random(in: 14...30) : Double.random(in: 9...22)
+                fidget = (a.fidget.map { [$0.texture] } ?? [], 0, 0)
+                CharacterAudio.shared.play(.fidget, skin: skinID)
+            }
+        }
+
+        if calm && fx.rainMix > 0.5 && fidget == nil {
+            shakeIn -= dt
+            if shakeIn <= 0 {
+                shakeIn = Double.random(in: 20...40)
+                shakeT = 0
+                let box = fisherBox
+                for _ in 0..<6 {
+                    emit(at: CGPoint(x: box.midX + CGFloat.random(in: -5...5), y: box.maxY - 3),
+                         v: CGVector(dx: CGFloat.random(in: -14...14), dy: CGFloat.random(in: 4...12)),
+                         color: NSColor(hex: 0xB9D6F2), life: 0.5, gravity: 40)
+                }
+            }
+        }
+        if shakeT < 1 { shakeT = min(1, shakeT + dt / 0.45) }
+
+        let frame: ArtFrame
+        if pulling { frame = a.pull }
+        else if fidget != nil, let f = a.fidget { frame = f }
+        else { frame = a.idle[artIdle % a.idle.count] }
+        if fisher.texture !== frame.texture { fisher.texture = frame.texture }
+        artFrame = frame
+
+        // Squash-hop (skins without a fidget frame, and the Big Catch cheer): squash → stretch → settle.
+        var sy: CGFloat = 1, lift: CGFloat = 0
+        if artHopT < 1 {
+            artHopT = min(1, artHopT + dt / 0.5)
+            let k = CGFloat(artHopT)
+            if k < 0.25 { sy = 1 - 0.07 * sin(k / 0.25 * .pi) }
+            else { let u = (k - 0.25) / 0.75; sy = 1 + 0.04 * sin(u * .pi); lift = (sin(u * .pi) * 2).rounded() / 2 }
+        }
+        // Lo-fi nod: the head dips 1pt on the beat (squash anchored at the dock, so the dock stays put).
+        let nodding = !pulling && fidget == nil && artHopT >= 1 && fx.lofiMix > 0.3 && music.playing
+            && music.phase < 0.2 && music.pulse > 0.2
+        if nodding { sy *= 1 - 1 / max(8, frame.content.maxY * artScale) }
+        fisher.yScale = sy
+        let shakeX: CGFloat = shakeT < 1 ? (Int(shakeT * 12) % 2 == 0 ? 0.5 : -0.5) : 0
+        fisher.position = CGPoint(x: fisherCenterX + shakeX, y: dockTop + lift)
+        artTip = artTipPoint(frame, yScale: sy)
+        artTip.x += shakeX
     }
 
     /// A fish leaps far from the line now and then.
