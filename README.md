@@ -35,9 +35,8 @@ Pick the screen in the menu-bar menu → **Show On Display**.
 - When Spotify or Apple Music starts playing, NotchFish pauses its music and resumes when they stop.
 
 ## Wardrobe & Fan Pack
-Skins for the fisher, bought with gold. The Fan Pack contains fan-made pixel tributes to characters
-from other works. They are unofficial and not affiliated with or endorsed by their rights holders;
-they'll be removed on request.
+Skins for the fisher, bought with gold. The Fan Pack holds unofficial, non-commercial fan tributes to
+characters from other works and internet memes. See [Disclaimer](#disclaimer).
 
 ## Build & run
 ```
@@ -50,12 +49,15 @@ Requires Swift 5.9+.
 
 ## Releasing
 ```
-scripts/release.sh 0.4.0 "What's new"
+scripts/release.sh 0.4.0
 ```
-Bumps `VERSION`, builds the universal zip, signs the Sparkle appcast with the EdDSA key from the
-Keychain (`notchfish-sparkle-ed25519`, or `SPARKLE_PRIVATE_KEY`), tags, pushes and publishes a GitHub
-release with the zip and `appcast.xml`. Installed apps read
-`releases/latest/download/appcast.xml` and update themselves.
+Bumps `VERSION`, commits, tags `v0.4.0` and pushes. The **Release** workflow then builds the universal
+app, smoke-tests it, signs the Sparkle appcast with the `SPARKLE_PRIVATE_KEY` repository secret, and
+creates a **draft** GitHub release with the zip, `appcast.xml` and `SHA256SUMS`. Publish the draft and
+installed apps pick it up (`releases/latest/download/appcast.xml`).
+
+The EdDSA private key never lives in the repo: locally it's in the Keychain (`notchfish-sparkle-ed25519`),
+in CI it's the repository secret. The public key is `sparkle-public-key.txt`.
 
 ## Layout
 - `Core/` — game state machine, economy, catalog, skins, persistence (`~/Library/Application Support/NotchFish/`)
@@ -64,5 +66,26 @@ release with the zip and `appcast.xml`. Installed apps read
 - `UI/` — main window (Aquarium, Music, Wardrobe, Shop, Fish-dex, Settings)
 - `scripts/` — art import, appcast and release helpers
 
+## Disclaimer
+
+NotchFish is an independent, free, non-commercial fan project.
+
+**Fan Pack.** The Fan Pack skins are unofficial parody tributes. Doraemon, Nobita, Suneo and Gian/Chaien
+are characters of Fujiko Pro / Shogakukan; the "Italian brainrot" characters (Tung Tung Tung Sahur,
+Tralalero Tralala, Ballerina Cappuccina, Bombardiro Crocodilo, Brr Brr Patapim) belong to their
+respective creators. NotchFish is not affiliated with, endorsed by, or supported by any of them, and
+the names are used only to identify the characters being parodied. Nothing is sold: skins are bought
+with in-game gold only.
+
+**YouTube.** YouTube playback uses [yt-dlp](https://github.com/yt-dlp/yt-dlp), which NotchFish does not
+bundle; it uses your own install or downloads the official build on request. NotchFish is not
+affiliated with YouTube or Google. You are responsible for how you use it, including compliance with
+YouTube's terms of service and applicable law. Downloaded audio stays in a local cache on your Mac.
+
+The software is provided "as is", without warranty of any kind; see [LICENSE](LICENSE). If you hold
+rights to any of the characters above and want something changed or removed, open an issue and it
+will be taken down.
+
 ## License
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). The MIT license covers the code; it grants no rights to third-party
+characters.

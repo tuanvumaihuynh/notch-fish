@@ -1,0 +1,59 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Release (macOS)
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # build number = commit count; Sparkle compares it
+          persist-credentials: false
+      - id: meta
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          if ! printf '%s' "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "tag must be vMAJOR.MINOR.PATCH, got $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          if [ "$(tr -d '[:space:]' < VERSION)" != "$version" ]; then
+            echo "VERSION file says $(cat VERSION), tag says $version" >&2
+            exit 1
+          fi
+          if [ -z "$SPARKLE_PRIVATE_KEY" ]; then
+            echo "the SPARKLE_PRIVATE_KEY secret is not set" >&2
+            exit 1
+          fi
+          echo "tag=$GITHUB_REF_NAME" >>"$GITHUB_OUTPUT"
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      - run: ./build.sh dist
+      - run: scripts/smoke-test.sh build/NotchFish.app
+      - run: scripts/appcast.sh "${{ steps.meta.outputs.version }}"
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+      - run: cd build && shasum -a 256 "NotchFish-${{ steps.meta.outputs.version }}.zip" appcast.xml > SHA256SUMS
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft \
+            --title "NotchFish $VERSION" --generate-notes \
+            "build/NotchFish-$VERSION.zip" \
+            "build/appcast.xml" \
+            "build/SHA256SUMS"
