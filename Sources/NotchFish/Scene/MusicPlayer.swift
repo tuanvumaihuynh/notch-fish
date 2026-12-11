@@ -34,8 +34,6 @@ final class MusicPlayer: ObservableObject {
     /// Keys being downloaded right now (playing, prefetch, or "Download" from the menu).
     @Published private(set) var downloading: Set<String> = []
     /// Max size of the download cache, in MB (oldest-played songs are removed past this).
-    /// Browser whose YouTube login yt-dlp uses ("" = none). Off by default.
-    @Published var ytBrowser: String = "" { didSet { d.set(ytBrowser, forKey: "music.ytBrowser") } }
     @Published var cacheLimitMB: Int = 1000 {
         didSet { d.set(cacheLimitMB, forKey: "music.cacheLimitMB"); YTDLP.trimCache(); refreshDownloads() }
     }
@@ -54,7 +52,7 @@ final class MusicPlayer: ObservableObject {
         links = load("music.links")
         d.register(defaults: ["music.cacheLimitMB": 1000])
         cacheLimitMB = d.integer(forKey: "music.cacheLimitMB")
-        ytBrowser = d.string(forKey: "music.ytBrowser") ?? ""
+        d.removeObject(forKey: "music.ytBrowser")   // login option was removed
         ytdlpInstalled = YTDLP.binary() != nil
         refreshDownloads()
         loadResume()
@@ -526,12 +524,6 @@ enum YTDLP {
         var errorDescription: String? { message }
     }
 
-    /// Browsers yt-dlp can read a YouTube login from ("" = don't use any login).
-    static let browsers: [(id: String, name: String)] = [
-        ("", "Off"), ("chrome", "Chrome"), ("safari", "Safari"), ("firefox", "Firefox"),
-        ("brave", "Brave"), ("edge", "Edge"), ("vivaldi", "Vivaldi"), ("opera", "Opera"),
-    ]
-
     static var ownCopy: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("NotchFish/bin/yt-dlp")
@@ -573,7 +565,7 @@ enum YTDLP {
         var args = ["--flat-playlist", "--no-warnings", "--ignore-errors", "--playlist-end", isMix ? "50" : "2000",
                     "--print", "%(playlist_title|)s\t%(title)s\t%(webpage_url,url)s"]
         if !isPlaylist { args.append("--no-playlist") }
-        async(args + [link], useLogin: true) { r in
+        async(args + [link]) { r in
             let parsed: Result<[Track], Error> = r.flatMap { out in
                 let tracks = out.split(separator: "\n").compactMap { line -> Track? in
                     let parts = line.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
@@ -686,16 +678,12 @@ enum YTDLP {
     }
 
     @discardableResult
-    private static func async(_ args: [String], useLogin: Bool = false,
-                              _ done: @escaping (Result<String, Error>) -> Void) -> Process? {
+    private static func async(_ args: [String], _ done: @escaping (Result<String, Error>) -> Void) -> Process? {
         guard let exe = binary() else { done(.failure(Failure(message: "YouTube helper not installed."))); return nil }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: exe)
         // Opt-in: use the browser's YouTube login (personal Mixes, private / age-gated playlists).
-        // Only for reading playlists: song downloads never use the account (yt-dlp warns heavy
-        // logged-in downloading can get an account banned).
-        let browser = useLogin ? (UserDefaults.standard.string(forKey: "music.ytBrowser") ?? "") : ""
-        p.arguments = browser.isEmpty ? args : ["--cookies-from-browser", browser] + args
+        p.arguments = args
         let out = Pipe(), err = Pipe()
         p.standardOutput = out
         p.standardError = err
