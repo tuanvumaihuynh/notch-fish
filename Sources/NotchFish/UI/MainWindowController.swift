@@ -19,6 +19,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         guard game != nil else { return }
         if window == nil { build() }
         state.section = section
+        // Show a Dock icon while the main window is open (app is .accessory otherwise).
+        if NSApp.activationPolicy() != .regular { NSApp.setActivationPolicy(.regular) }
         NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
         AquariumStage.shared?.setVisible(true)
@@ -59,7 +61,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         AquariumStage.shared?.setVisible(w.isVisible && w.occlusionState.contains(.visible) && !w.isMiniaturized)
     }
 
-    func windowWillClose(_ notification: Notification) { AquariumStage.shared?.setVisible(false) }
+    func windowWillClose(_ notification: Notification) {
+        AquariumStage.shared?.setVisible(false)
+        // Back to a menu-bar-only app: drop the Dock icon once the window is gone.
+        DispatchQueue.main.async { NSApp.setActivationPolicy(.accessory) }
+    }
     func windowDidMiniaturize(_ notification: Notification) { AquariumStage.shared?.setVisible(false) }
     func windowDidDeminiaturize(_ notification: Notification) { AquariumStage.shared?.setVisible(true) }
 }
