@@ -80,6 +80,7 @@ struct MainView: View {
                 case .shop: ShopView(game: game)
                 case .dex: DexView(game: game)
                 case .settings: SettingsView(game: game)
+                case .focus: Text("Focus — TODO")
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

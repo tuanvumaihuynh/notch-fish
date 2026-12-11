@@ -107,7 +107,9 @@ final class Game: ObservableObject {
     var baseMissChance: Double { max(0.06, 0.28 * pow(0.88, Double(level(.rod)))) }
     func missChance(_ s: Species) -> Double { min(0.6, baseMissChance + 0.03 * Double(s.rarity.rawValue)) }
 
-    var goldMultiplier: Double { 1 + 0.10 * Double(level(.line)) }
+    /// Set by the platform while a Focus session runs (FocusTimer.isFocusing).
+    @Published var focusBonusActive = false
+    var goldMultiplier: Double { (1 + 0.10 * Double(level(.line))) * (focusBonusActive ? 1 + FocusTimer.gameBonus : 1) }
     var luck: Double { 0.12 * Double(level(.luck)) }
     var offlineCapHours: Double { 2 + Double(level(.bucket)) }
 
