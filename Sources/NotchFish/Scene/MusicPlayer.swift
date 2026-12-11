@@ -114,22 +114,44 @@ final class MusicPlayer: ObservableObject {
         if t.isFile {
             start(URL(fileURLWithPath: t.source))
         } else {
+            if let f = YTDLP.cachedFile(t.source) {
+                start(f)
+                prefetchNext()
+                return
+            }
+            // A prefetch may be fetching this very song: stop it (yt-dlp resumes its .part file).
+            prefetchTask?.terminate(); prefetchTask = nil
             busy = true
             status = "Loading…"
-            resolve(t.source) { [weak self] result in
+            fetch(t.source) { [weak self] result in
                 guard let self, self.active == st, self.nowPlaying == t else { return }
                 self.busy = false
                 switch result {
-                case .success(let r):
+                case .success(let f):
                     self.status = nil
-                    if r.title != t.title, !r.title.isEmpty { self.rename(t, to: r.title) }
-                    self.start(r.url)
+                    self.start(f)
+                    self.prefetchNext()
                 case .failure(let e):
                     self.status = e.localizedDescription
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                        guard let self, self.nowPlaying == t else { return }
+                        self.advance(+1)
+                    }
                 }
             }
         }
     }
+
+    /// Download the next YouTube track in the background so the change of song is instant.
+    private func prefetchNext() {
+        guard let st = active, st == .youtube else { return }
+        let q = queue(st)
+        guard q.count > 1 else { return }
+        let n = q[((index[st] ?? 0) + 1) % q.count]
+        guard YTDLP.cachedFile(n.source) == nil, prefetchTask == nil else { return }
+        prefetchTask = YTDLP.download(n.source) { [weak self] _ in self?.prefetchTask = nil }
+    }
+    private var prefetchTask: Process?
 
     private func start(_ url: URL) {
         let item = AVPlayerItem(url: url)
@@ -257,9 +279,9 @@ final class MusicPlayer: ObservableObject {
         }
     }
 
-    private func resolve(_ link: String, _ done: @escaping (Result<(title: String, url: URL), Error>) -> Void) {
+    private func fetch(_ link: String, _ done: @escaping (Result<URL, Error>) -> Void) {
         resolveTask?.terminate()
-        resolveTask = YTDLP.resolve(link) { [weak self] r in
+        resolveTask = YTDLP.download(link) { [weak self] r in
             self?.resolveTask = nil
             done(r)
         }
@@ -344,18 +366,63 @@ enum YTDLP {
         }
     }
 
-    /// Resolve a video link to a direct audio stream AVPlayer can play (m4a/AAC preferred). URLs expire, so resolve per play.
+    /// Downloaded audio lives here (~/Library/Caches/NotchFish/youtube/<videoID>.<ext>), capped at `cacheLimit`.
+    static var cacheDir: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("NotchFish/youtube", isDirectory: true)
+    }
+    static let cacheLimit: Int64 = 1_000_000_000
+
+    /// Stable file key for a link: the video ID when we can find it.
+    static func key(_ link: String) -> String {
+        if let c = URLComponents(string: link) {
+            if let v = c.queryItems?.first(where: { $0.name == "v" })?.value, !v.isEmpty { return v }
+            if c.host?.contains("youtu.be") == true { return String(c.path.dropFirst()) }
+        }
+        return String(link.unicodeScalars.reduce(UInt64(1469598103934665603)) { ($0 ^ UInt64($1.value)) &* 1099511628211 }, radix: 16)
+    }
+
+    static func cachedFile(_ link: String) -> URL? {
+        let k = key(link)
+        let files = (try? FileManager.default.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: nil)) ?? []
+        guard let f = files.first(where: { $0.deletingPathExtension().lastPathComponent == k && $0.pathExtension != "part" }) else { return nil }
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: f.path)   // LRU touch
+        return f
+    }
+
+    /// Let yt-dlp fetch the audio itself (it handles YouTube's signatures and headers; a raw stream URL
+    /// handed to AVPlayer is often refused). m4a/AAC preferred so AVPlayer can play it without ffmpeg.
     @discardableResult
-    static func resolve(_ link: String, _ done: @escaping (Result<(title: String, url: URL), Error>) -> Void) -> Process? {
-        async(["-f", "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/18", "--no-playlist", "--no-warnings",
-               "--print", "title", "--print", "urls", link]) { r in
+    static func download(_ link: String, _ done: @escaping (Result<URL, Error>) -> Void) -> Process? {
+        try? FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+        let k = key(link)
+        return async(["-f", "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/18", "--no-playlist", "--no-warnings",
+                      "--no-progress", "-o", cacheDir.appendingPathComponent("\(k).%(ext)s").path,
+                      "--print", "after_move:filepath", link]) { r in
             done(r.flatMap { out in
-                let lines = out.split(separator: "\n").map(String.init)
-                guard lines.count >= 2, let u = URL(string: lines[1]) else {
+                let path = out.split(separator: "\n").last.map(String.init) ?? ""
+                guard !path.isEmpty, FileManager.default.fileExists(atPath: path) else {
                     return .failure(Failure(message: "Couldn't load this video."))
                 }
-                return .success((lines[0], u))
+                trimCache()
+                return .success(URL(fileURLWithPath: path))
             })
+        }
+    }
+
+    /// Delete least-recently-played files until the cache fits under `cacheLimit`.
+    static func trimCache() {
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(at: cacheDir, includingPropertiesForKeys: keys) else { return }
+        var items = files.compactMap { f -> (URL, Date, Int64)? in
+            guard let v = try? f.resourceValues(forKeys: Set(keys)) else { return nil }
+            return (f, v.contentModificationDate ?? .distantPast, Int64(v.fileSize ?? 0))
+        }
+        var total = items.reduce(0) { $0 + $1.2 }
+        items.sort { $0.1 < $1.1 }
+        for (f, _, size) in items where total > cacheLimit {
+            try? FileManager.default.removeItem(at: f)
+            total -= size
         }
     }
 
