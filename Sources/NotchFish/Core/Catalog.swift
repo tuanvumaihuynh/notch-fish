@@ -196,13 +196,13 @@ enum UpgradeKind: String, Codable, CaseIterable, Identifiable {
     var emoji: String { ["🎣", "🪱", "🧵", "🍀", "🪣"][UpgradeKind.allCases.firstIndex(of: self)!] }
     var effect: String {
         switch self {
-        case .rod: return "Wider reel zone"
-        case .bait: return "Faster bites"
-        case .line: return "More reaction time, slower needle"
+        case .rod: return "Fewer fish slip away"
+        case .bait: return "Fish bite more often"
+        case .line: return "+10% gold per fish"
         case .luck: return "Rarer fish"
-        case .bucket: return "+1h offline catch"
+        case .bucket: return "+1h of catching while away"
         }
     }
     var baseCost: Double { [60, 50, 75, 120, 200][UpgradeKind.allCases.firstIndex(of: self)!] }
-    var maxLevel: Int { [12, 15, 10, 15, 8][UpgradeKind.allCases.firstIndex(of: self)!] }
+    var maxLevel: Int { [10, 15, 15, 15, 8][UpgradeKind.allCases.firstIndex(of: self)!] }
 }
