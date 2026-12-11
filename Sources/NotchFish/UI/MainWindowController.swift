@@ -98,6 +98,27 @@ struct Sidebar: View {
     @ObservedObject var game: Game
     @ObservedObject var state: WindowState
     @ObservedObject private var settings = AppSettings.shared
+    // Easter egg: 5 quick taps on the logo → +50k gold.
+    @State private var taps: [Date] = []
+    @State private var logoPop = false
+    @State private var showBonus = false
+
+    private func logoTapped() {
+        let now = Date()
+        taps = taps.filter { now.timeIntervalSince($0) < 2 } + [now]
+        withAnimation(.spring(response: 0.18, dampingFraction: 0.5)) { logoPop = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.6)) { logoPop = false }
+        }
+        guard taps.count >= 5 else { return }
+        taps = []
+        game.gold += 50_000
+        Sound.shared.play(.coin)
+        withAnimation(.easeOut(duration: 0.25)) { showBonus = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            withAnimation(.easeIn(duration: 0.3)) { showBonus = false }
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -110,6 +131,19 @@ struct Sidebar: View {
                     .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .fill(LinearGradient(colors: [Color(hex: 0x7BE7F5), Theme.accent], startPoint: .top, endPoint: .bottom)))
                     .shadow(color: Theme.accent.opacity(0.35), radius: 8, y: 2)
+                    .scaleEffect(logoPop ? 1.25 : 1)
+                    .overlay(alignment: .top) {
+                        if showBonus {
+                            Text("+50k")
+                                .font(.system(size: 11, weight: .heavy, design: .rounded))
+                                .foregroundStyle(Color(hex: 0xFFD166))
+                                .fixedSize()
+                                .offset(y: -18)
+                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture { logoTapped() }
                 VStack(alignment: .leading, spacing: 1) {
                     Text("NotchFish").font(.system(size: 14, weight: .bold, design: .rounded)).foregroundStyle(.white)
                     HStack(spacing: 5) {
