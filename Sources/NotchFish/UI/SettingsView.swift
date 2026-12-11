@@ -43,9 +43,10 @@ struct SettingsView: View {
                             .disabled(!settings.soundOn)
                         }
                         separator
-                        row("Soundscape", "Background ambience for focus sessions.", symbol: "music.note") {
+                        row("Music", MusicControl.isOn ? "Playing \(settings.ambienceStyle.title)." : "Paused.", symbol: "music.note") {
                             HStack(spacing: 8) {
-                                Picker("", selection: $settings.ambienceStyle) {
+                                Picker("", selection: Binding(get: { settings.ambienceStyle },
+                                                              set: { MusicControl.select($0) })) {
                                     ForEach(AmbienceStyle.allCases) { s in
                                         Label(s.title, systemImage: s.symbol).tag(s)
                                     }
@@ -53,27 +54,21 @@ struct SettingsView: View {
                                 .pickerStyle(.menu)
                                 .frame(width: 140)
                                 Button {
-                                    AudioHooks.previewAmbience?(settings.ambienceStyle)
-                                } label: { Image(systemName: "play.fill") }
-                                .disabled(settings.ambienceStyle == .off)
-                                .help("Preview")
+                                    MusicControl.togglePlay()
+                                } label: { Image(systemName: MusicControl.isOn ? "pause.fill" : "play.fill") }
+                                .help(MusicControl.isOn ? "Pause" : "Play")
                             }
                             .controlSize(.small)
                         }
                         separator
-                        row("Soundscape volume", "\(Int(settings.ambienceVolume * 100))%", symbol: "speaker.wave.3.fill") {
-                            Slider(value: $settings.ambienceVolume, in: 0...1)
-                                .frame(width: 180)
-                                .disabled(settings.ambienceStyle == .off)
-                        }
-                        separator
-                        row("Soundscape outside focus", settings.ambienceAlways ? "Always playing." : "Only during focus sessions.",
-                            symbol: "infinity") {
+                        row("Music volume", "\(Int(settings.ambienceVolume * 100))%", symbol: "speaker.wave.3.fill") {
                             HStack(spacing: 10) {
-                                Button("Music") { MainWindowController.shared.state.section = .music }
+                                Button("Open Music") { MainWindowController.shared.state.section = .music }
                                     .buttonStyle(.link)
                                     .font(Theme.label(11.5, .medium))
-                                Toggle("", isOn: $settings.ambienceAlways)
+                                Slider(value: $settings.ambienceVolume, in: 0...1)
+                                    .frame(width: 160)
+                                    .disabled(settings.ambienceStyle == .off)
                             }
                         }
                         separator

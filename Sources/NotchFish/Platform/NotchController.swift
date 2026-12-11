@@ -91,9 +91,6 @@ final class NotchController {
     private let islandLayer = CAShapeLayer()
     private let rimLayer = CAShapeLayer()      // golden breathing border during Lucky Bites
     private let maskLayer = CAShapeLayer()
-    private let focusTrack = CAShapeLayer()    // thin focus-session progress line along the strip's bottom
-    private let focusLine = CAShapeLayer()
-    private var focusTimer: Timer?
     private let skView = PassthroughSKView()
     private let peek: PassthroughHostingView<PeekView>
     private let peekState = PeekState()
@@ -161,17 +158,6 @@ final class NotchController {
         peek.alphaValue = 0
         content.addSubview(peek)
 
-        for l in [focusTrack, focusLine] {
-            l.fillColor = nil
-            l.lineWidth = 1.5
-            l.lineCap = .round
-            l.zPosition = 10
-            l.opacity = 0
-            content.layer?.addSublayer(l)
-        }
-        focusTrack.strokeColor = NSColor.white.withAlphaComponent(0.08).cgColor
-        focusLine.strokeEnd = 0
-
         root.onMouseDown = { [weak self] p in self?.click(at: p) }
 
         skView.presentScene(scene)
@@ -181,18 +167,10 @@ final class NotchController {
         game.$phaseKind.removeDuplicates().receive(on: RunLoop.main)
             .sink { [weak self] kind in self?.setLuckyGlow(kind == .lucky) }
             .store(in: &cancellables)
-
-        let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.updateFocusLine() }
-        RunLoop.main.add(t, forMode: .common)
-        focusTimer = t
-        FocusTimer.shared.$mode.removeDuplicates().receive(on: RunLoop.main)
-            .sink { [weak self] _ in DispatchQueue.main.async { self?.updateFocusLine() } }
-            .store(in: &cancellables)
     }
 
     deinit {
         monitors.forEach(NSEvent.removeMonitor)
-        focusTimer?.invalidate()
     }
 
     // MARK: Visibility
@@ -267,41 +245,6 @@ final class NotchController {
             layer.frame = root.bounds
             layer.path = shape.path(cx: cx, top: top)
         }
-        CATransaction.commit()
-        layoutFocusLine()
-    }
-
-    // MARK: Focus progress line
-
-    /// Straight line hugging the flat bottom edge of the collapsed strip (inside the mask, above the scene).
-    private func layoutFocusLine() {
-        let s = collapsedShape
-        let inset = max(s.bottomRadius, 6) + 2
-        let y = top - stripHeight + 1
-        let path = CGMutablePath()
-        path.move(to: CGPoint(x: cx - s.width / 2 + inset, y: y))
-        path.addLine(to: CGPoint(x: cx + s.width / 2 - inset, y: y))
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for l in [focusTrack, focusLine] {
-            l.frame = content.bounds
-            l.path = path
-        }
-        CATransaction.commit()
-        updateFocusLine()
-    }
-
-    private func updateFocusLine() {
-        let f = FocusTimer.shared
-        let active = f.isActive
-        let color = f.mode.isBreak ? NSColor(hex: 0xA78BFA) : NSColor(hex: 0x4FD1E8)
-        CATransaction.begin()
-        CATransaction.setAnimationDuration(active ? 0.9 : 0.4)
-        CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .linear))
-        focusLine.strokeColor = color.withAlphaComponent(f.paused ? 0.45 : 0.9).cgColor
-        focusLine.strokeEnd = active ? CGFloat(min(1, max(0, f.progress))) : 0
-        focusLine.opacity = active ? 1 : 0
-        focusTrack.opacity = active ? 1 : 0
         CATransaction.commit()
     }
 

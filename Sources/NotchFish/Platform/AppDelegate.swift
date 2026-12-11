@@ -48,9 +48,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let dt = min(0.25, now - self.lastTick)
             self.lastTick = now
             self.game.tick(dt)
-            let focus = FocusTimer.shared
-            focus.tick(dt)
-            if self.game.focusBonusActive != focus.isFocusing { self.game.focusBonusActive = focus.isFocusing }
         }
         RunLoop.main.add(tick, forMode: .common)
         tickTimer = tick
@@ -125,18 +122,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         add(menu, "Open NotchFish", #selector(openMain))
         menu.addItem(.separator())
-        let focus = FocusTimer.shared
-        if focus.isActive {
-            let info = NSMenuItem(title: "\(focus.mode.title) · \(FocusTimer.format(focus.remaining)) left\(focus.paused ? " (paused)" : "")",
-                                  action: nil, keyEquivalent: "")
-            info.isEnabled = false
-            menu.addItem(info)
-            add(menu, focus.paused ? "Resume Focus" : "Pause Focus", #selector(toggleFocusPause))
-            add(menu, focus.mode.isBreak ? "Skip Break" : "Finish Focus Early", #selector(skipFocus))
-            add(menu, "Stop Focus", #selector(stopFocus))
-        } else {
-            add(menu, "Start Focus (\(settings.focusMinutes)m)", #selector(startFocus))
+        let musicOn = settings.musicPlaying && settings.ambienceStyle != .off
+        add(menu, musicOn ? "Pause Music" : "Play Music", #selector(toggleMusic))
+        let styleItem = NSMenuItem(title: "Music Style", action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        for style in AmbienceStyle.allCases {
+            let i = NSMenuItem(title: style.title, action: #selector(pickStyle(_:)), keyEquivalent: "")
+            i.target = self
+            i.representedObject = style.rawValue
+            i.state = settings.ambienceStyle == style ? .on : .off
+            if let img = NSImage(systemSymbolName: style.symbol, accessibilityDescription: nil) { i.image = img }
+            sub.addItem(i)
         }
+        styleItem.submenu = sub
+        menu.addItem(styleItem)
         menu.addItem(.separator())
         add(menu, game.userPaused ? "Resume Fishing" : "Pause Fishing", #selector(togglePause))
         if game.cameraPaused {
@@ -147,7 +146,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add(menu, settings.showStrip ? "Hide Notch Strip" : "Show Notch Strip", #selector(toggleStrip))
         #if DEBUG
         menu.addItem(.separator())
-        add(menu, "DEBUG: Grant 5000g", #selector(debugGrant))
+        add(menu, "DEBUG: Grant 50,000g", #selector(debugGrant))
         add(menu, "DEBUG: Bite Now", #selector(debugBite))
         #endif
         menu.addItem(.separator())
@@ -164,10 +163,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openMain() { MainWindowController.shared.show() }
     @objc private func togglePause() { game.togglePause() }
-    @objc private func startFocus() { FocusTimer.shared.startFocus() }
-    @objc private func toggleFocusPause() { FocusTimer.shared.togglePause() }
-    @objc private func skipFocus() { FocusTimer.shared.skip() }
-    @objc private func stopFocus() { FocusTimer.shared.stop() }
+    @objc private func toggleMusic() { MusicControl.togglePlay() }
+    @objc private func pickStyle(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let style = AmbienceStyle(rawValue: raw) else { return }
+        MusicControl.select(style)
+    }
     @objc private func toggleStrip() { settings.showStrip.toggle() }
     #if DEBUG
     @objc private func debugGrant() { game.debugGrant() }

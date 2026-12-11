@@ -6,7 +6,7 @@ final class WindowState: ObservableObject {
     @Published var section: MainSection = .aquarium
 }
 
-/// The main NotchFish window (Aquarium / Tackle Shop / Fish-dex / Settings).
+/// The main NotchFish window (Aquarium / Music / Wardrobe / Tackle Shop / Fish-dex / Settings).
 /// Created lazily; closing only hides it.
 final class MainWindowController: NSObject, NSWindowDelegate {
     static let shared = MainWindowController()
@@ -80,7 +80,8 @@ struct MainView: View {
                 case .shop: ShopView(game: game)
                 case .dex: DexView(game: game)
                 case .settings: SettingsView(game: game)
-                case .music, .wardrobe: Text("TODO").foregroundStyle(.white)
+                case .music: MusicView()
+                case .wardrobe: WardrobeView(game: game)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -96,7 +97,7 @@ struct MainView: View {
 struct Sidebar: View {
     @ObservedObject var game: Game
     @ObservedObject var state: WindowState
-    @ObservedObject private var focus = FocusTimer.shared
+    @ObservedObject private var settings = AppSettings.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -125,8 +126,7 @@ struct Sidebar: View {
             VStack(spacing: 3) {
                 ForEach(MainSection.allCases) { s in
                     NavItem(section: s, selected: state.section == s,
-                            badge: nil,
-                            badgeColor: focus.mode.isBreak ? Color(hex: 0xA78BFA) : Theme.accent) {
+                            playing: s == .music && MusicControl.isOn) {
                         withAnimation(.easeInOut(duration: 0.18)) { state.section = s }
                     }
                 }
@@ -173,8 +173,7 @@ struct Sidebar: View {
 private struct NavItem: View {
     let section: MainSection
     let selected: Bool
-    var badge: String? = nil
-    var badgeColor: Color = Theme.accent
+    var playing = false
     let action: () -> Void
     @State private var hovering = false
 
@@ -189,14 +188,8 @@ private struct NavItem: View {
                     .font(Theme.label(13, selected ? .semibold : .medium))
                     .foregroundStyle(selected ? .white : Color.white.opacity(0.78))
                 Spacer()
-                if let badge {
-                    Text(badge)
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(badgeColor)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(badgeColor.opacity(0.14)))
+                if playing {
+                    EQBars(color: Theme.accent, count: 3, maxHeight: 10, barWidth: 2)
                         .transition(.opacity.combined(with: .scale(scale: 0.8)))
                 }
             }
