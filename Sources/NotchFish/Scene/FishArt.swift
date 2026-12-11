@@ -180,7 +180,7 @@ enum FishArt {
         let key = pulling ? "fisher1" : "fisher0"
         if let t = cache[key] { return t }
         let t = make(pulling ? fisherPull : fisherIdle,
-                     ["h": 0xFFC93C, "s": 0xF5C99B, "k": 0x101018, "o": 0xFF7A3D, "l": 0x3B3B58])
+                     ["h": 0xF2C14E, "s": 0xF1C9A5, "k": 0x101018, "o": 0xE07A5F, "l": 0x3D405B])
         cache[key] = t
         return t
     }
@@ -189,6 +189,55 @@ enum FishArt {
         if let t = cache["bobber"] { return t }
         let t = make(bobberGrid, ["r": 0xFF4A4A, "w": 0xF4F6FA])
         cache["bobber"] = t
+        return t
+    }
+
+    static let coinGrid = [
+        ".yy.",
+        "yYyy",
+        "yyyy",
+        ".yy.",
+    ]
+
+    /// Tiny pixel coin for the gold readout.
+    static var coin: SKTexture {
+        if let t = cache["coin"] { return t }
+        let t = make(coinGrid, ["y": 0xE9B949, "Y": 0xFFF1B8])
+        cache["coin"] = t
+        return t
+    }
+
+    /// Soft radial glow (smooth, not pixel art). Use with `.add` blend.
+    static func glow(_ hex: UInt32, size: Int = 32) -> SKTexture {
+        let key = "glow-\(hex)-\(size)"
+        if let t = cache[key] { return t }
+        let c = NSColor(hex: hex)
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
+                            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let colors = [c.withAlphaComponent(1).cgColor, c.withAlphaComponent(0.35).cgColor, c.withAlphaComponent(0).cgColor] as CFArray
+        let g = CGGradient(colorsSpace: cs, colors: colors, locations: [0, 0.35, 1])!
+        let mid = CGPoint(x: CGFloat(size) / 2, y: CGFloat(size) / 2)
+        ctx.drawRadialGradient(g, startCenter: mid, startRadius: 0, endCenter: mid, endRadius: CGFloat(size) / 2, options: [])
+        let t = SKTexture(cgImage: ctx.makeImage()!)
+        t.filteringMode = .linear
+        cache[key] = t
+        return t
+    }
+
+    /// Vertical gradient (top → bottom), smooth.
+    static func vGradient(top: UInt32, bottom: UInt32) -> SKTexture {
+        let key = "vg-\(top)-\(bottom)"
+        if let t = cache[key] { return t }
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let ctx = CGContext(data: nil, width: 4, height: 64, bitsPerComponent: 8, bytesPerRow: 16,
+                            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        let g = CGGradient(colorsSpace: cs, colors: [NSColor(hex: bottom).cgColor, NSColor(hex: top).cgColor] as CFArray,
+                           locations: [0, 1])!
+        ctx.drawLinearGradient(g, start: .zero, end: CGPoint(x: 0, y: 64), options: [])
+        let t = SKTexture(cgImage: ctx.makeImage()!)
+        t.filteringMode = .linear
+        cache[key] = t
         return t
     }
 

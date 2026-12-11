@@ -1,12 +1,15 @@
 import AVFoundation
 
-/// All game sounds, synthesized at runtime (no asset files).
+/// All game sounds, synthesized at runtime (no asset files). Soft and office-friendly.
 enum SFX: Hashable {
-    case cast, splash, bite, tick, hit, perfect, miss, escape
-    case catchFanfare(Rarity)
-    case gachaPull
-    case gachaReveal(Rarity)
-    case coin, augment, boss, runEnd, click
+    case cast              // soft whoosh as the line goes out
+    case plop              // bobber lands
+    case catchChime(Rarity)
+    case luckyStart        // warm shimmer
+    case luckyClaim        // sparkle
+    case miss              // soft splash
+    case coin              // upgrade bought
+    case click             // generic UI click
 }
 
 final class Sound {
@@ -20,7 +23,7 @@ final class Sound {
     private var idleWork: DispatchWorkItem?
 
     /// Master volume (office-friendly default).
-    var volume: Float = 0.45 { didSet { engine.mainMixerNode.outputVolume = volume } }
+    var volume: Float = 0.32 { didSet { engine.mainMixerNode.outputVolume = volume } }
 
     private init() {
         format = AVAudioFormat(standardFormatWithSampleRate: Synth.sampleRate, channels: 1)!
@@ -75,111 +78,59 @@ final class Sound {
     private static func render(_ sfx: SFX) -> Synth {
         switch sfx {
         case .cast:
-            var s = Synth(0.25)
-            s.noise(0, 0.22, vol: 0.18, cutoff: 0.05, to: 0.35, shape: .bell)
+            var s = Synth(0.3)
+            s.noise(0, 0.26, vol: 0.10, cutoff: 0.04, to: 0.22, shape: .bell)
             return s
-        case .splash:
-            var s = Synth(0.25)
-            s.tone(0, 0.09, 700, to: 160, vol: 0.28)
-            s.noise(0.01, 0.2, vol: 0.14, cutoff: 0.25, to: 0.05)
+        case .plop:
+            var s = Synth(0.22)
+            s.tone(0, 0.11, 520, to: 180, vol: 0.20)
+            s.noise(0.01, 0.14, vol: 0.05, cutoff: 0.18, to: 0.04)
             return s
-        case .bite:
-            var s = Synth(0.16)
-            s.tone(0, 0.06, 880, wave: .square, vol: 0.07)
-            s.tone(0.07, 0.08, 1320, wave: .square, vol: 0.07)
-            return s
-        case .tick:
-            var s = Synth(0.03)
-            s.tone(0, 0.012, 2400, wave: .triangle, vol: 0.12)
-            return s
-        case .click:
-            var s = Synth(0.04)
-            s.tone(0, 0.02, 1800, wave: .triangle, vol: 0.1)
-            s.noise(0, 0.01, vol: 0.05, cutoff: 0.6, highpass: true)
-            return s
-        case .hit:
-            var s = Synth(0.12)
-            s.tone(0, 0.08, 660, to: 990, wave: .triangle, vol: 0.22)
-            s.noise(0, 0.02, vol: 0.08, cutoff: 0.5, highpass: true)
-            return s
-        case .perfect:
-            var s = Synth(0.45)
-            let steps: [Double] = [0, 4, 7, 12]
-            for (i, st) in steps.enumerated() {
-                s.tone(Double(i) * 0.045, 0.25, note(c5 + 12 + st), wave: .triangle, vol: 0.13)
-                s.tone(Double(i) * 0.045, 0.25, note(c5 + 24 + st), vol: 0.04)
-            }
-            return s
-        case .miss:
-            var s = Synth(0.18)
-            s.tone(0, 0.16, 240, to: 110, wave: .square, vol: 0.06)
-            return s
-        case .escape:
-            var s = Synth(0.4)
-            s.noise(0, 0.03, vol: 0.2, cutoff: 0.7, highpass: true)
-            s.tone(0.02, 0.3, 420, to: 70, vol: 0.18)
-            s.noise(0.05, 0.25, vol: 0.08, cutoff: 0.15, to: 0.03)
-            return s
-        case .catchFanfare(let r):
-            let count = 2 + r.rawValue
-            let scale: [Double] = [0, 4, 7, 12, 16, 19, 24]
+        case .catchChime(let r):
+            // Soft marimba-ish arpeggio; rarer fish get a longer, higher, airier phrase.
+            let count = 2 + min(r.rawValue, 3)
+            let scale: [Double] = [0, 7, 12, 16, 19]
             let root = c5 + Double(r.rawValue) * 2
-            let gap = 0.065
-            var s = Synth(Double(count) * gap + (r >= .legendary ? 1.1 : 0.4))
-            s.tone(0, 0.08, 500, to: 1200, vol: 0.1) // yank whoosh-ish
+            let gap = 0.075
+            var s = Synth(Double(count) * gap + (r >= .epic ? 1.0 : 0.5))
             for i in 0..<count {
                 let f = note(root + scale[i])
-                s.tone(0.05 + Double(i) * gap, 0.22, f, wave: .triangle, vol: 0.16)
-                s.tone(0.05 + Double(i) * gap, 0.22, f * 2, vol: 0.05)
+                s.tone(Double(i) * gap, 0.35, f, vol: 0.14)
+                s.tone(Double(i) * gap, 0.12, f * 2, wave: .triangle, vol: 0.025)
             }
             if r >= .epic {
-                let end = 0.05 + Double(count) * gap
-                for st in [0.0, 4, 7] {
-                    s.tone(end, r >= .legendary ? 0.9 : 0.35, note(root + 12 + st), vol: 0.07, vibrato: 0.004)
-                }
-                s.noise(end, r >= .legendary ? 0.8 : 0.3, vol: 0.04, cutoff: 0.8, highpass: true, shape: .bell)
+                let end = Double(count) * gap
+                for st in [12.0, 16, 19] { s.tone(end, 0.8, note(root + st), vol: 0.035, vibrato: 0.004) }
+                s.noise(end, 0.6, vol: 0.015, cutoff: 0.85, highpass: true, shape: .bell)
             }
             return s
-        case .gachaPull:
-            var s = Synth(0.65)
-            s.tone(0, 0.6, 180, to: 900, wave: .triangle, vol: 0.12, vibrato: 0.02)
-            s.noise(0, 0.6, vol: 0.05, cutoff: 0.05, to: 0.5, shape: .bell)
-            return s
-        case .gachaReveal(let r):
-            let root = c5 + Double(r.rawValue - 2) * 3
-            var s = Synth(r >= .legendary ? 1.3 : 0.7)
-            let chord: [Double] = r >= .legendary ? [0, 4, 7, 11, 14] : r == .epic ? [0, 4, 7, 12] : [0, 7]
-            for (i, st) in chord.enumerated() {
-                s.tone(Double(i) * 0.03, r >= .legendary ? 1.2 : 0.6, note(root + st), wave: .triangle, vol: 0.11, vibrato: 0.003)
+        case .luckyStart:
+            var s = Synth(1.1)
+            for (i, st) in [0.0, 4, 7, 11].enumerated() {
+                s.tone(Double(i) * 0.09, 0.9, note(c5 + 12 + st), vol: 0.045, attack: 0.08, vibrato: 0.005)
             }
-            if r >= .epic { s.noise(0, 0.5, vol: 0.05, cutoff: 0.85, highpass: true, shape: .bell) }
+            s.noise(0, 1.0, vol: 0.012, cutoff: 0.9, highpass: true, shape: .bell)
+            return s
+        case .luckyClaim:
+            var s = Synth(0.6)
+            for (i, st) in [0.0, 7, 12, 19, 24].enumerated() {
+                s.tone(Double(i) * 0.035, 0.3, note(c5 + 12 + st), wave: .triangle, vol: 0.07)
+            }
+            s.noise(0.05, 0.4, vol: 0.02, cutoff: 0.9, highpass: true, shape: .bell)
+            return s
+        case .miss:
+            var s = Synth(0.35)
+            s.noise(0, 0.3, vol: 0.07, cutoff: 0.2, to: 0.03)
+            s.tone(0.02, 0.18, 300, to: 140, vol: 0.06)
             return s
         case .coin:
             var s = Synth(0.3)
-            s.tone(0, 0.06, note(c5 + 11), wave: .square, vol: 0.06)       // B5
-            s.tone(0.06, 0.22, note(c5 + 16), wave: .square, vol: 0.06)    // E6
+            s.tone(0, 0.07, note(c5 + 11), wave: .triangle, vol: 0.09)
+            s.tone(0.06, 0.22, note(c5 + 16), wave: .triangle, vol: 0.09)
             return s
-        case .augment:
-            var s = Synth(0.8)
-            let steps: [Double] = [0, 3, 7, 10, 14]
-            for (i, st) in steps.enumerated() {
-                s.tone(Double(i) * 0.07, 0.4, note(c5 + st), vol: 0.12, vibrato: 0.006)
-            }
-            s.noise(0.2, 0.5, vol: 0.03, cutoff: 0.9, highpass: true, shape: .bell)
-            return s
-        case .boss:
-            var s = Synth(1.1)
-            s.tone(0, 1.0, 55, to: 45, vol: 0.4)
-            s.tone(0, 1.0, 82, to: 70, wave: .saw, vol: 0.05)
-            s.noise(0, 1.0, vol: 0.1, cutoff: 0.02, shape: .bell)
-            return s
-        case .runEnd:
-            var s = Synth(1.0)
-            let seq: [(Double, Double)] = [(0, 0), (0.12, 4), (0.24, 7), (0.36, 12)]
-            for (t, st) in seq {
-                s.tone(t, t == 0.36 ? 0.6 : 0.14, note(c5 + st), wave: .triangle, vol: 0.15)
-                s.tone(t, t == 0.36 ? 0.6 : 0.14, note(c5 + st - 12), vol: 0.06)
-            }
+        case .click:
+            var s = Synth(0.04)
+            s.tone(0, 0.02, 1800, wave: .triangle, vol: 0.06)
             return s
         }
     }
