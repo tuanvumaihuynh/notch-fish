@@ -40,14 +40,7 @@ final class AppSettings: ObservableObject {
     @Published var ambienceStyle: AmbienceStyle { didSet { d.set(ambienceStyle.rawValue, forKey: "ambienceStyle") } }
     /// Music play/pause (Music page & menu). Music plays when soundOn && musicPlaying && style != .off.
     @Published var musicPlaying: Bool { didSet { d.set(musicPlaying, forKey: "musicPlaying") } }
-    /// DEPRECATED (Pomodoro removed) — do not use; kept until all callers are gone.
-    @Published var ambienceAlways: Bool { didSet { d.set(ambienceAlways, forKey: "ambienceAlways") } }
 
-    @Published var focusMinutes: Int { didSet { d.set(focusMinutes, forKey: "focusMinutes") } }
-    @Published var breakMinutes: Int { didSet { d.set(breakMinutes, forKey: "breakMinutes") } }
-    @Published var longBreakMinutes: Int { didSet { d.set(longBreakMinutes, forKey: "longBreakMinutes") } }
-    /// Automatically start the next focus after a break ends.
-    @Published var autoContinue: Bool { didSet { d.set(autoContinue, forKey: "autoContinue") } }
 
     private let d = UserDefaults.standard
 
@@ -56,8 +49,7 @@ final class AppSettings: ObservableObject {
         d.register(defaults: [
             "soundOn": true, "hapticsOn": true, "pauseOnCamera": true, "showStrip": true,
             "sfxVolume": 0.8, "ambienceVolume": 0.5, "ambienceStyle": AmbienceStyle.lofi.rawValue,
-            "ambienceAlways": false, "focusMinutes": 25, "breakMinutes": 5, "longBreakMinutes": 15,
-            "autoContinue": false, "musicPlaying": true,
+            "musicPlaying": true,
         ])
         soundOn = d.bool(forKey: "soundOn")
         hapticsOn = d.bool(forKey: "hapticsOn")
@@ -66,11 +58,6 @@ final class AppSettings: ObservableObject {
         sfxVolume = d.double(forKey: "sfxVolume")
         ambienceVolume = d.double(forKey: "ambienceVolume")
         ambienceStyle = AmbienceStyle(rawValue: d.string(forKey: "ambienceStyle") ?? "") ?? .lofi
-        ambienceAlways = d.bool(forKey: "ambienceAlways")
-        focusMinutes = d.integer(forKey: "focusMinutes")
-        breakMinutes = d.integer(forKey: "breakMinutes")
-        longBreakMinutes = d.integer(forKey: "longBreakMinutes")
-        autoContinue = d.bool(forKey: "autoContinue")
         musicPlaying = d.bool(forKey: "musicPlaying")
     }
 }
