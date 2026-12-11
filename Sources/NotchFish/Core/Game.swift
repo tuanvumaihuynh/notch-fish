@@ -44,6 +44,30 @@ enum GameEvent {
     case missed(Species)             // slipped away
     case upgraded(UpgradeKind)
     case skinChanged(String)
+    /// A catch worth celebrating: Epic+, a new species, or a claimed Lucky Bite.
+    /// The notch auto-expands into the Big Catch moment (character splash + signature sound).
+    case bigCatch(CatchResult)
+    case worldEventStarted(WorldEvent)
+    case worldEventEnded(WorldEvent, tapped: Bool)
+}
+
+/// Occasional ambient events on the notch strip. Clicking the notch while one is active "taps" it.
+enum WorldEvent: String, CaseIterable {
+    case shootingStar   // night only; tap = make a wish (+gold)
+    case catThief       // a cat sneaks toward the bucket; tap = shoo it (else it steals a little gold)
+    case seagull        // swoops for the bait; tap = scare it (+gold feather bonus)
+    case goldenHour     // 3 minutes of boosted luck; no tap needed
+
+    /// How long the event stays on screen (seconds).
+    var duration: Double {
+        switch self {
+        case .shootingStar: return 6
+        case .catThief: return 10
+        case .seagull: return 8
+        case .goldenHour: return 180
+        }
+    }
+    var tappable: Bool { self != .goldenHour }
 }
 
 struct DexEntry: Codable {
@@ -83,6 +107,11 @@ final class Game: ObservableObject {
     @Published var userPaused = false
     var isPaused: Bool { cameraPaused || userPaused }
 
+    /// Currently active world event (nil = none) and seconds left.
+    @Published private(set) var activeEvent: WorldEvent?
+    private(set) var eventRemaining: Double = 0
+    private var nextEventIn: Double = Double.random(in: 240...480)
+
     /// Not published (changes every frame).
     private(set) var phase: Phase = .waiting(remaining: 4, total: 4)
 
@@ -111,7 +140,7 @@ final class Game: ObservableObject {
     func missChance(_ s: Species) -> Double { min(0.6, baseMissChance + 0.03 * Double(s.rarity.rawValue)) }
 
     var goldMultiplier: Double { 1 + 0.10 * Double(level(.line)) }
-    var luck: Double { 0.12 * Double(level(.luck)) }
+    var luck: Double { 0.12 * Double(level(.luck)) + (activeEvent == .goldenHour ? 1.5 : 0) }
     var offlineCapHours: Double { 2 + Double(level(.bucket)) }
 
     func upgradeCost(_ k: UpgradeKind) -> Int { Int((k.baseCost * pow(1.8, Double(level(k)))).rounded()) }
@@ -158,10 +187,55 @@ final class Game: ObservableObject {
         return true
     }
 
+    // MARK: World events
+
+    /// Click on the notch while a tappable event is active. Returns true if it consumed the click.
+    @discardableResult
+    func tapEvent() -> Bool {
+        guard let e = activeEvent, e.tappable, !isPaused else { return false }
+        let bonus: Int
+        switch e {
+        case .shootingStar: bonus = max(50, Int(Double(gold) * 0.02))
+        case .seagull: bonus = max(20, Int(Double(gold) * 0.005))
+        default: bonus = 0
+        }
+        gold += bonus
+        endEvent(tapped: true)
+        return true
+    }
+
+    private func tickEvents(_ dt: Double) {
+        if let e = activeEvent {
+            eventRemaining -= dt
+            if eventRemaining <= 0 {
+                if e == .catThief { gold = max(0, gold - max(10, Int(Double(gold) * 0.01))) } // it got away with a snack
+                endEvent(tapped: false)
+            }
+            return
+        }
+        nextEventIn -= dt
+        guard nextEventIn <= 0 else { return }
+        nextEventIn = Double.random(in: 300...720)
+        var pool: [WorldEvent] = [.catThief, .seagull, .goldenHour]
+        if isNight { pool += [.shootingStar, .shootingStar] }
+        let e = pool.randomElement()!
+        activeEvent = e
+        eventRemaining = e.duration
+        emit(.worldEventStarted(e))
+    }
+
+    private func endEvent(tapped: Bool) {
+        guard let e = activeEvent else { return }
+        activeEvent = nil
+        eventRemaining = 0
+        emit(.worldEventEnded(e, tapped: tapped))
+    }
+
     // MARK: Tick
 
     func tick(_ dt: Double) {
         guard !isPaused else { return }
+        tickEvents(dt)
         switch phase {
         case .waiting(let r, let total):
             let left = r - dt
@@ -278,6 +352,7 @@ final class Game: ObservableObject {
         recent.insert(r, at: 0)
         if recent.count > Game.recentLimit { recent.removeLast(recent.count - Game.recentLimit) }
         emit(.caught(r))
+        if s.rarity >= .epic || isNew || lucky { emit(.bigCatch(r)) }
         setPhase(.result(remaining: 2.2))
     }
 
@@ -361,6 +436,8 @@ final class Game: ObservableObject {
     #if DEBUG
     func debugGrant() { gold += 50_000 }
     /// Skip straight to the next bite.
+    func debugEvent(_ e: WorldEvent) { endEvent(tapped: false); activeEvent = e; eventRemaining = e.duration; emit(.worldEventStarted(e)) }
+    func debugBigCatch() { if let r = recent.first { emit(.bigCatch(r)) } }
     func debugBiteNow() { if case .waiting = phase { setPhase(.waiting(remaining: 0.1, total: 0.1)) } }
     #endif
 }

@@ -366,6 +366,7 @@ final class FishScene: SKScene {
 
     private func handle(_ e: GameEvent) {
         switch e {
+        case .bigCatch, .worldEventStarted, .worldEventEnded: break
         case .skinChanged(let id):
             applySkin(id, animated: true)
         case .cast:
