@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notch = NotchController(game: game)
         if settings.showStrip { notch.show() }
 
+        setupMainMenu()
         setupStatusItem()
         setupTimers()
         setupCamera()
@@ -37,6 +38,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) { game.save() }
+
+    /// Always allow quitting (Dock ▸ Quit, ⌘Q) — close any open sheet first so AppKit doesn't stall.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        for w in NSApp.windows { if let sheet = w.attachedSheet { w.endSheet(sheet) } }
+        game.save()
+        return .terminateNow
+    }
+
+    /// The app has no menu bar of its own while it's an accessory, but once the main window puts it
+    /// in the Dock it needs a real app menu — otherwise ⌘Q / ⌘W do nothing.
+    private func setupMainMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem(); main.addItem(appItem)
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "Hide NotchFish", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Quit NotchFish", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = appMenu
+        let winItem = NSMenuItem(); main.addItem(winItem)
+        let winMenu = NSMenu(title: "Window")
+        winMenu.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        winMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        winItem.submenu = winMenu
+        NSApp.mainMenu = main
+        NSApp.windowsMenu = winMenu
+    }
 
     /// Re-opening the app (e.g. from Finder/Spotlight) shows the main window.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

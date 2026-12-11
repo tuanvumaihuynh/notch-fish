@@ -401,17 +401,26 @@ private struct SkinDetail: View {
                         .foregroundStyle(Theme.secondary)
                         .frame(width: 26, height: 26)
                         .background(Circle().fill(Color.white.opacity(0.08)))
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+                .zIndex(1)
             }
 
             ZStack(alignment: .bottom) {
                 if let splash = SkinPreviewCache.splash(skin.id) {
+                    PondBackdrop(tier: skin.tier, showDock: false)
+                        .allowsHitTesting(false)
+                    // Fit (not fill): a filled square splash overflowed the 290pt frame, and the
+                    // overflow still swallowed clicks — including the close button above it.
                     Image(nsImage: splash)
+                        .interpolation(.none)
                         .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .clipped()
+                        .aspectRatio(contentMode: .fit)
+                        .padding(.top, 10)
+                        .frame(maxWidth: .infinity, maxHeight: 290)
+                        .allowsHitTesting(false)
                     // Live sprite in the corner so the splash still shows what you'll see in the notch.
                     SkinSprite(skinID: skin.id, scale: 6, artScale: 1.5)
                         .padding(8)
@@ -427,6 +436,7 @@ private struct SkinDetail: View {
             }
             .frame(height: 290)
             .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay {
                 if skin.tier == .mythic { MythicBorder(radius: 16, width: 2) }
                 else { RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(skin.tier.color.opacity(0.35), lineWidth: 1) }
