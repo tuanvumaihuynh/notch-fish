@@ -20,6 +20,15 @@ struct SettingsView: View {
                             Toggle("", isOn: $settings.showStrip)
                         }
                         separator
+                        row("Display", "Which screen the strip lives on. Screens without a notch get a floating island.",
+                            symbol: "display") {
+                            Picker("", selection: $settings.displayChoice) {
+                                ForEach(DisplayPicker.options(), id: \.0) { opt in Text(opt.1).tag(opt.0) }
+                            }
+                            .labelsHidden()
+                            .frame(maxWidth: 220)
+                        }
+                        separator
                         row("Pause during calls", "Stops fishing while your camera is in use.", symbol: "video.slash.fill") {
                             Toggle("", isOn: $settings.pauseOnCamera)
                         }

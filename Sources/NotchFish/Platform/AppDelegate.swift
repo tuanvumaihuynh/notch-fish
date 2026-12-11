@@ -103,6 +103,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func setupObservers() {
+        settings.$displayChoice.dropFirst().removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in
+            DispatchQueue.main.async { self?.notch.relayout() }
+        }.store(in: &cancellables)
         settings.$showStrip.dropFirst().removeDuplicates().receive(on: RunLoop.main).sink { [weak self] on in
             guard let self else { return }
             on ? self.notch.show() : self.notch.hide()
@@ -178,6 +181,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(i)
         }
         add(menu, settings.showStrip ? "Hide Notch Strip" : "Show Notch Strip", #selector(toggleStrip))
+        let dispItem = NSMenuItem(title: "Show On Display", action: nil, keyEquivalent: "")
+        let dispMenu = NSMenu()
+        for (choice, title) in DisplayPicker.options() {
+            let i = NSMenuItem(title: title, action: #selector(pickDisplay(_:)), keyEquivalent: "")
+            i.target = self
+            i.representedObject = choice
+            i.state = settings.displayChoice == choice ? .on : .off
+            dispMenu.addItem(i)
+        }
+        dispItem.submenu = dispMenu
+        menu.addItem(dispItem)
         #if DEBUG
         menu.addItem(.separator())
         add(menu, "DEBUG: Grant 50,000g", #selector(debugGrant))
@@ -224,4 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     #endif
     @objc private func quit() { NSApp.terminate(nil) }
+    @objc private func pickDisplay(_ sender: NSMenuItem) {
+        if let c = sender.representedObject as? String { settings.displayChoice = c }
+    }
 }

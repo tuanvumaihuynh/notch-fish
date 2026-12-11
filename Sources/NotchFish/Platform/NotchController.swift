@@ -232,9 +232,7 @@ final class NotchController {
 
     // MARK: Layout
 
-    private var targetScreen: NSScreen? {
-        NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main ?? NSScreen.screens.first
-    }
+    private var targetScreen: NSScreen? { DisplayPicker.screen(for: AppSettings.shared.displayChoice) }
 
     func relayout() {
         guard let screen = targetScreen else { return }

@@ -40,6 +40,9 @@ final class AppSettings: ObservableObject {
     @Published var ambienceStyle: AmbienceStyle { didSet { d.set(ambienceStyle.rawValue, forKey: "ambienceStyle") } }
     /// Music play/pause (Music page & menu). Music plays when soundOn && musicPlaying && style != .off.
     @Published var musicPlaying: Bool { didSet { d.set(musicPlaying, forKey: "musicPlaying") } }
+    /// Which display hosts the strip: "auto" (the notched built-in screen, else the menu-bar screen),
+    /// "primary" (the screen with the menu bar), or "id:<CGDirectDisplayID>".
+    @Published var displayChoice: String { didSet { d.set(displayChoice, forKey: "displayChoice") } }
 
 
     private let d = UserDefaults.standard
@@ -49,7 +52,7 @@ final class AppSettings: ObservableObject {
         d.register(defaults: [
             "soundOn": true, "hapticsOn": true, "pauseOnCamera": true, "showStrip": true,
             "sfxVolume": 0.8, "ambienceVolume": 0.5, "ambienceStyle": AmbienceStyle.lofi.rawValue,
-            "musicPlaying": true,
+            "musicPlaying": true, "displayChoice": "auto",
         ])
         soundOn = d.bool(forKey: "soundOn")
         hapticsOn = d.bool(forKey: "hapticsOn")
@@ -59,6 +62,7 @@ final class AppSettings: ObservableObject {
         ambienceVolume = d.double(forKey: "ambienceVolume")
         ambienceStyle = AmbienceStyle(rawValue: d.string(forKey: "ambienceStyle") ?? "") ?? .lofi
         musicPlaying = d.bool(forKey: "musicPlaying")
+        displayChoice = d.string(forKey: "displayChoice") ?? "auto"
     }
 }
 
